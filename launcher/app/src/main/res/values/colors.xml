@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Unfocused secondary text (10sp-12sp) over glass_panel.xml; >= 4.5:1 WCAG 2.2 AA even over white. -->
+    <color name="popup_text_secondary">#A6FFFFFF</color>
+</resources>

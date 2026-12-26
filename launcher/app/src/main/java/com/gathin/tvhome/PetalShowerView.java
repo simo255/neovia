@@ -82,6 +82,10 @@ public final class PetalShowerView extends View {
             removeCallbacks(finish);
             finish();
         }
+        if (!Motion.allowsAnimations(getContext(), Config.load(getContext()))) {
+            if (done != null) done.run();
+            return;
+        }
         int n = Math.max(0, petals);
         ensureCapacity(n);
         count = n;

@@ -17,6 +17,7 @@ import android.content.pm.ResolveInfo;
 import android.content.pm.ChangedPackages;
 import android.content.res.ColorStateList;
 import android.content.res.Resources;
+import android.database.ContentObserver;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -238,6 +239,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private boolean settingsKeyPanel;
     /** Calmer motion for weak GPUs (config.xml, reduced_motion): stiff spring, short fades, no replay. */
     private boolean reducedMotion;
+    private Config config;
+    private boolean animatorScaleRegistered;
     /** config.xml dock_row: the first row is a separate dock (band, parked low, top shelf) rather than plain grid. */
     private boolean dockRow;
     /** The highlight springs past its target (config.xml, focus_overshoot); false goes straight there. */
@@ -302,6 +305,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private RecyclerView.OnScrollListener pendingFocusScroll;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ContentObserver animatorScaleObserver = new ContentObserver(handler) {
+        @Override
+        public void onChange(boolean selfChange) {
+            refreshMotionState();
+        }
+    };
     /** Refreshes the network pill when the connection changes: at boot Wi-Fi often connects after Home is shown. */
     private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
         @Override
@@ -385,6 +394,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         density = getResources().getDisplayMetrics().density;
         // config.xml, overlaid by config.json from a pushed theme (see Config and tools/theme.sh).
         Config cfg = Config.load(this);
+        config = cfg;
         refinedHome = cfg.refinedHome;
         appsFirstHome = cfg.appsFirstHome;
         appLibrarySelection = cfg.appLibrarySelection;
@@ -396,9 +406,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         settingsKeycodes = cfg.settingsKeycodes;
         settingsKeyPanel = cfg.settingsKeyPanel;
         COLUMNS = cfg.columns;
-        animations = cfg.animations;
-        advancedEffects = cfg.animations && cfg.advancedEffects;
-        reducedMotion = cfg.reducedMotion;
+        animations = Motion.allowsAnimations(this, cfg);
+        advancedEffects = animations && cfg.advancedEffects;
+        reducedMotion = Motion.isReduced(this, cfg);
         dockRow = cfg.dockRow;
         focusOvershoot = cfg.focusOvershoot;
         festival = cfg.festival;
@@ -811,7 +821,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                         .setInterpolator(new android.view.animation.DecelerateInterpolator(1.5f)).start());
             }
         }
-        if (festive) applyFestiveSkin((TextView) btnInputs, (TextView) btnSettings);
+        if (festive) applyFestiveSkin((TextView) btnInputs, (TextView) btnSettings, cfg);
 
         // Hide the glass when focus leaves the tiles.
         getWindow().getDecorView().getViewTreeObserver().addOnGlobalFocusChangeListener((oldF, newF) -> {
@@ -958,6 +968,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         }
         updateClockVisibility();
         tileRefresh.onStart();
+        Uri animatorScaleUri = Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE);
+        if (animatorScaleUri != null && !animatorScaleRegistered) {
+            getContentResolver().registerContentObserver(animatorScaleUri, false, animatorScaleObserver);
+            animatorScaleRegistered = true;
+        }
     }
 
     @Override
@@ -975,6 +990,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             recreate();
             return;
         }
+        refreshMotionState();
         restartIdleClock();
         promptsPaused = false;
         if (grid.getAdapter() == null) grid.setAdapter(adapter);   // dropped by onTrimMemory
@@ -1020,7 +1036,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (festive && diya != null) {
             diya.start();
             LocalDate today = LocalDate.now();
-            if (!reducedMotion && !today.equals(lastPetalShower)) {
+            if (Motion.allowsAnimations(this, config) && !today.equals(lastPetalShower)) {
                 lastPetalShower = today;
                 handler.postDelayed(this::playPetalShower, 450);
             }
@@ -1229,6 +1245,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         handler.removeCallbacks(clockCheck);
         stopped = true;
         tileRefresh.onStop();
+        if (animatorScaleRegistered) {
+            getContentResolver().unregisterContentObserver(animatorScaleObserver);
+            animatorScaleRegistered = false;
+        }
     }
 
     /**
@@ -1698,7 +1718,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (openPopup != null) openPopup.dismiss();
         libraryFocusPending = false;
         libraryFromTopBar = false;
-        appLibrary = new AppLibraryDialog(this, animations, reducedMotion, appLibrarySelection, adapter::containsPackage, () -> reloadApps(false), () -> {
+        appLibrary = new AppLibraryDialog(this, config, animations, reducedMotion, appLibrarySelection, adapter::containsPackage, () -> reloadApps(false), () -> {
             appLibrary = null;
             openPopup = null;
             if (libraryFromTopBar) {
@@ -1768,10 +1788,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             springY.cancel();
             glass.setTranslationX(x);
             glass.setTranslationY(y);
-            if (animations && !reducedMotion) glass.animate().alpha(1f).setDuration(180).start();
+            if (Motion.allowsAnimations(this, config)) glass.animate().alpha(1f).setDuration(180).start();
             else glass.setAlpha(1f);
             glassShown = true;
-        } else if (!animations) {
+        } else if (!Motion.allowsAnimations(this, config)) {
             springX.cancel();
             springY.cancel();
             glass.setTranslationX(x);
@@ -3047,18 +3067,39 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      * Swaps the pill icons for the festival's: a bell for Inputs that swings when focused, a diya for the
      * network whose flame follows the connection, and a marigold for Settings that turns when focused.
      */
-    private void applyFestiveSkin(TextView inputs, TextView settings) {
+    private void applyFestiveSkin(TextView inputs, TextView settings, Config cfg) {
         bell = new BellDrawable(density);
         marigold = new MarigoldDrawable(density);
         diya = new DiyaDrawable(density);
-        bell.setReducedMotion(reducedMotion);
-        marigold.setReducedMotion(reducedMotion);
-        diya.setReducedMotion(reducedMotion);
+        boolean festiveReduced = !Motion.allowsAnimations(this, cfg);
+        bell.setReducedMotion(festiveReduced);
+        marigold.setReducedMotion(festiveReduced);
+        diya.setReducedMotion(festiveReduced);
         setFestiveIcon(inputs, bell);
         setFestiveIcon(btnWifi, diya);
         setFestiveIcon(settings, marigold);
         addFocusAction(inputs, bell::ring);
         addFocusAction(settings, marigold::turn);
+    }
+
+    /** Refreshes motion state from system animator scale and config on resume and live setting changes. */
+    private void refreshMotionState() {
+        boolean allow = Motion.allowsAnimations(this, config);
+        animations = allow;
+        advancedEffects = allow && config != null && config.advancedEffects;
+        reducedMotion = Motion.isReduced(this, config);
+        boolean festiveReduced = !allow;
+        if (bell != null) bell.setReducedMotion(festiveReduced);
+        if (marigold != null) marigold.setReducedMotion(festiveReduced);
+        if (diya != null) diya.setReducedMotion(festiveReduced);
+        if (!allow) {
+            if (springX != null) springX.cancel();
+            if (springY != null) springY.cancel();
+            if (glass != null && glassShown) {
+                glass.setTranslationX(glassTargetX);
+                glass.setTranslationY(glassTargetY);
+            }
+        }
     }
 
     private static void setFestiveIcon(TextView pill, Drawable icon) {
@@ -3077,7 +3118,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     private void playPetalShower() {
-        if (isFinishing() || isDestroyed()) return;
+        if (isFinishing() || isDestroyed() || !Motion.allowsAnimations(this, config)) return;
         PetalShowerView shower = new PetalShowerView(this);
         root.addView(shower, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));

@@ -19,7 +19,6 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -65,15 +64,14 @@ final class NuvioResume {
     private final Handler mainHandler;
     private final Executor main;
     private final ExecutorService worker;
+    private final NuvioSyncCoordinator coordinator = new NuvioSyncCoordinator();
     private final ExecutorService pairing;
     private final LongSupplier elapsedClock;
-    private final NuvioSyncCoordinator coordinator = new NuvioSyncCoordinator();
     private final AccountRefresh schedule = new AccountRefresh();
 
     private volatile NuvioSession.Token token;
     private String fingerprint = "";
     private volatile boolean closed;
-    private volatile int generation;
     private volatile int pairGeneration;
     private int pollCount;
     private long deadline;
@@ -119,12 +117,12 @@ final class NuvioResume {
         if (closed || hydrating) return;
         hydrating = true;
         sessionPending = true;
-        int expected = generation;
+        int expected = coordinator.generation();
         worker.execute(() -> {
-            if (closed || generation != expected) return;
+            if (isStale(expected)) return;
             SessionSnapshot snapshot = loadSessionSnapshot();
             main.execute(() -> {
-                if (closed || generation != expected) return;
+                if (isStale(expected)) return;
                 hydrating = false;
                 hydrated = true;
                 token = snapshot.token;
@@ -356,7 +354,7 @@ final class NuvioResume {
 
     void disconnect() {
         coordinator.cancelAndClearAccount();
-        int expected = ++generation;
+        int expected = coordinator.generation();
         hydrating = false;
         hydrated = true;
         pendingRefresh = null;
@@ -379,7 +377,7 @@ final class NuvioResume {
         if (!closed) {
             worker.execute(() -> {
                 synchronized (session) {
-                    if (closed || generation != expected) return;
+                    if (isStale(expected)) return;
                     session.clear();
                 }
             });
@@ -492,11 +490,10 @@ final class NuvioResume {
                         synchronized (session) {
                             if (closed || expected != pairGeneration) return;
                             session.save(next, true);
+                            coordinator.resetAccount(next);
                         }
                         main.execute(() -> {
                             if (!currentPair(expected)) return;
-                            coordinator.resetAccount(next);
-                            generation++;
                             hydrating = false;
                             hydrated = true;
                             pendingRefresh = null;
@@ -553,8 +550,8 @@ final class NuvioResume {
         listener = null;
         viewingListener = null;
         addonsListener = null;
-        coordinator.close();
         worker.shutdownNow();
+        coordinator.close();
         pairing.shutdownNow();
     }
 }

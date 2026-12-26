@@ -190,19 +190,24 @@ final class NuvioApi {
         }
     }
 
-    // redirectPolicy: 0=none (Supabase), 1=Cinemeta HTTPS, 2=any valid HTTPS addon
+    // redirectPolicy: 0=none (Supabase), 1=Cinemeta HTTPS, 2=any valid public HTTPS addon
     private static String get(String address, String accessToken, boolean supabase, int limit, int redirectPolicy) throws Exception {
         String current = address;
         for (int redirects = 0; redirects <= 2; redirects++) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            URI uri = URI.create(current);
+            URI uri;
+            try {
+                uri = URI.create(current);
+            } catch (IllegalArgumentException ignored) {
+                throw new Failure(-1, "Unsafe URL");
+            }
             if (!"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null) {
                 throw new Failure(-1, "Unsafe URL");
             }
             if (redirectPolicy == 1 && !CatalogEndpoint.publicCinemeta(uri)) {
                 throw new Failure(-1, "Unexpected redirect host");
             }
-            if (redirectPolicy == 2 && !CatalogEndpoint.addonHttps(uri)) {
+            if (redirectPolicy == 2 && !CatalogEndpoint.publicAddonHttps(uri)) {
                 throw new Failure(-1, "Unsafe addon URL");
             }
             HttpURLConnection conn = (HttpURLConnection) uri.toURL().openConnection();
@@ -223,7 +228,11 @@ final class NuvioApi {
                         && (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)) {
                     String location = conn.getHeaderField("Location");
                     if (location == null || location.isEmpty()) throw new Failure(status, "Missing redirect");
-                    current = uri.resolve(location).toString();
+                    try {
+                        current = uri.resolve(location).toString();
+                    } catch (IllegalArgumentException ignored) {
+                        throw new Failure(-1, "Unsafe redirect");
+                    }
                     continue;
                 }
                 return readResponse(conn, limit);

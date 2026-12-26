@@ -90,6 +90,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * tvOS style home: black, a pinned dock row, an app grid, and one glass highlight that springs between tiles.
@@ -210,7 +212,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private SkyView sky;
     private String vpnApp;
     private boolean vpnActiveOnly, networkPillEnabled, vpnLocationEnabled;
-    private final Runnable vpnStatusChanged = this::updateWifiLabel;
+    private NetworkPillModel.Config networkPillConfig;
+    private NetworkPillModel.State lastPillState;
+    private final Runnable vpnStatusChanged = () -> this.networkPill.renderFromCache();
     private SpringAnimation springX, springY;
     private float glassTargetX, glassTargetY;
     // How far the grid has scrolled the glass. springY works without it, in grid content space, so a
@@ -297,6 +301,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private RecyclerView.OnScrollListener pendingFocusScroll;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService networkExecutor = Executors.newSingleThreadExecutor();
+    private final NetworkPillModel.Refresher networkPill = new NetworkPillModel.Refresher(
+            networkExecutor, handler::post, this::queryNetworkSnapshot, snapshot -> renderWifiPill(snapshot, false));
     /** Refreshes the network pill when the connection changes: at boot Wi-Fi often connects after Home is shown. */
     private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
         @Override
@@ -466,7 +473,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         // Compound drawable padding is only final after layout. Refit the VPN capsule then,
         // rather than leaving it ellipsized until the first minute/network tick after startup.
         btnWifi.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-            if (r - l != oldR - oldL || b - t != oldB - oldT) btnWifi.post(this::updateWifiLabel);
+            if (r - l != oldR - oldL || b - t != oldB - oldT) btnWifi.post(this::refitWifiPill);
         });
         shamsiDate = findViewById(R.id.shamsiDate);
         stats = findViewById(R.id.stats);
@@ -731,6 +738,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         iconOnlyButtons = cfg.iconOnlyButtons;
         topMenu = cfg.topMenu;
         wifiIconOnly = iconOnlyButtons && cfg.wifiLabelWidth <= 0;
+        networkPillConfig = new NetworkPillModel.Config(
+                networkPillEnabled, vpnActiveOnly, vpnLocationEnabled, !vpnApp.isEmpty(),
+                refinedHome, wifiIconOnly, festive,
+                R.drawable.ic_wifi, R.drawable.ic_ethernet, R.drawable.ic_lock,
+                getString(R.string.wifi), getString(R.string.ethernet), getString(R.string.offline),
+                getString(R.string.vpn), getString(R.string.vpn_off));
         if (vpnLocationEnabled) btnWifi.setMaxWidth(Math.round(240 * density));
         if (cfg.wifiStatusColor) {
             wifiPlainTint = btnWifi.getCompoundDrawableTintList();
@@ -1260,6 +1273,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        networkPill.close();
+        networkExecutor.shutdownNow();
         if (recommendations != null) recommendations.close();
         if (sceneLibre != null) sceneLibre.onClose();
         if (homeWeather != null) homeWeather.close();
@@ -2880,17 +2895,26 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         root.invalidate();   // a resume that changes nothing on screen still draws once, so the refresh runs
     }
 
-    /** Shows the Wi-Fi network name on the button when we can read it, otherwise the connection type. */
+    /** Queues an off-UI-thread network snapshot refresh for the network pill. */
     private void updateWifiLabel() {
-        String text = getString(R.string.wifi);
-        boolean vpn = false, online = false;
-        int icon = R.drawable.ic_wifi;
-        // The diya's flame: 0 is out (offline), 1 to 4 follow the Wi-Fi signal, Ethernet burns steady at 4.
+        if (isDestroyed()) return;
+        networkPill.requestRefresh();
+    }
+
+    /** Refits the network pill from the cached snapshot without running binder IPC. */
+    private void refitWifiPill() {
+        if (isDestroyed()) return;
+        renderWifiPill(networkPill.lastSnapshot(), true);
+    }
+
+    /** Queries ConnectivityManager and WifiManager off the UI thread. */
+    private NetworkPillModel.Snapshot queryNetworkSnapshot() {
+        boolean vpn = false, online = false, wifi = false, ethernet = false;
         int flame = 0;
         boolean steady = false;
+        String ssid = "";
         try {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-            boolean wifi = false, ethernet = false;
             // All networks, not just the active one: with a VPN up the active network is the VPN itself.
             for (Network net : cm != null ? cm.getAllNetworks() : new Network[0]) {
                 NetworkCapabilities caps = cm.getNetworkCapabilities(net);
@@ -2905,82 +2929,88 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) wifi = true;
             }
             if (!online) {
-                text = getString(R.string.offline);
                 vpn = false;
             } else if (ethernet) {
-                text = getString(R.string.ethernet);
-                icon = R.drawable.ic_ethernet;
                 flame = 4;
                 steady = true;
             } else if (wifi) {
                 WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
                 WifiInfo info = wm != null ? wm.getConnectionInfo() : null;
-                String ssid = info != null ? info.getSSID() : null;
                 flame = info != null ? Math.max(1, Math.min(4, WifiManager.calculateSignalLevel(info.getRssi(), 5))) : 3;
-                if (ssid != null) {
-                    ssid = ssid.replace("\"", "").trim();
-                    if (!ssid.isEmpty() && !ssid.contains("unknown") && !ssid.equals("0x")) text = ssid;
-                }
+                ssid = NetworkPillModel.cleanSsid(info != null ? info.getSSID() : null);
             }
         } catch (Exception ignored) {
         }
-        if (vpnActiveOnly && vpn) icon = R.drawable.ic_lock;
-        btnWifi.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0);
-        String vpnCountry = vpn && vpnLocationEnabled ? VpnNotifications.country() : "";
-        String vpnLabel = getString(R.string.vpn) + (vpnCountry.isEmpty() ? "" : " · " + vpnCountry);
-        boolean pillVisible = VpnCountry.visible(networkPillEnabled, vpnActiveOnly, vpn);
-        if (!pillVisible && btnWifi.hasFocus()) findViewById(R.id.btnSettings).requestFocus();
-        btnWifi.setVisibility(pillVisible ? View.VISIBLE : View.GONE);
-        boolean vpnDown = !vpnActiveOnly && !vpn && online && !vpnApp.isEmpty();
-        if (refinedHome) {
-            btnWifi.setText(vpn ? vpnLabel : getString(vpnDown ? R.string.vpn_off : R.string.wifi));
-            if (!online) btnWifi.setText(text);
-            HomeAppearance.control(btnWifi, false);
-        } else if (vpn || vpnDown) {
-            // Network name, then the green lock-and-VPN (or red "VPN off") capsule drawn in place of the word.
-            String badge = vpn ? vpnLabel : getString(R.string.vpn_off);
-            VpnBadge span = new VpnBadge(vpn ? getDrawable(R.drawable.ic_lock) : null, density);
-            // The pill has a maximum width and ellipsizes at the end, which would cut the badge off after
-            // a long network name, so shorten the name to whatever room the badge leaves. The Wi-Fi icon and its
-            // gap are counted by hand: until the pill has a resolved layout direction (the first call, from
-            // onResume, runs before that) getTotalPaddingStart/End leave the compound drawables out, which
-            // left the name about 31dp too much room and the badge cut off.
-            TextPaint paint = btnWifi.getPaint();
-            Drawable[] compound = btnWifi.getCompoundDrawablesRelative();
-            int iconRoom = compound[0] != null ? compound[0].getIntrinsicWidth() + btnWifi.getCompoundDrawablePadding() : 0;
-            float room = btnWifi.getMaxWidth() - btnWifi.getPaddingStart() - btnWifi.getPaddingEnd() - iconRoom
-                    - span.getSize(paint, badge, 0, badge.length(), null) - paint.measureText(" ") - 2 * density;
-            String name = TextUtils.ellipsize(text, paint, Math.max(0, room), TextUtils.TruncateAt.END).toString();
-            // A long badge ("VPN отключён") can leave room for a stub like "MT…", which says nothing and, after
-            // rounding, can push the badge itself out of the pill. Show the badge alone then. On Ethernet the
-            // icon already names the link, and "Ethernet" cut to "Ethe…" or not depended on the font size (#961),
-            // so Ethernet always shows the icon and the badge alone.
-            // The space stays even then: a line holding only the span gets no font metrics and collapses.
-            boolean stub = name.length() < text.length() && name.length() < 5;
-            text = stub || icon == R.drawable.ic_ethernet ? "" : name;
-            SpannableString label = new SpannableString(text + " " + badge);
-            label.setSpan(span, text.length() + 1, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            if (!TextUtils.equals(btnWifi.getText(), label)) btnWifi.setText(label);
-        } else if (!TextUtils.equals(btnWifi.getText(), text)) {
-            btnWifi.setText(text);
+        return new NetworkPillModel.Snapshot(online, ethernet, wifi, vpn, ssid, flame, steady);
+    }
+
+    /** Renders the network pill on the UI thread, applying only properties that changed. */
+    private void renderWifiPill(NetworkPillModel.Snapshot snapshot, boolean layoutChanged) {
+        if (isDestroyed() || snapshot == null || networkPillConfig == null) return;
+        String vpnCountry = snapshot.vpn && vpnLocationEnabled ? VpnNotifications.country() : "";
+        NetworkPillModel.State state = NetworkPillModel.compute(snapshot, vpnCountry, networkPillConfig);
+        NetworkPillModel.Diff diff = NetworkPillModel.diff(lastPillState, state);
+        lastPillState = state;
+
+        if (diff.visibilityChanged) {
+            if (!state.visible && btnWifi.hasFocus()) findViewById(R.id.btnSettings).requestFocus();
+            int targetVisibility = state.visible ? View.VISIBLE : View.GONE;
+            if (btnWifi.getVisibility() != targetVisibility) btnWifi.setVisibility(targetVisibility);
         }
-        if (wifiIconOnly && !(vpn && vpnLocationEnabled)) {
-            btnWifi.setContentDescription(btnWifi.getText());
-            btnWifi.setText(null);
-        }
+
         if (festive && diya != null) {
-            if (online && flame == 0) flame = 3;   // online some other way (cellular, USB tethering)
-            diya.setSteady(steady);
-            diya.setFlame(flame);
+            if (diff.flameChanged) {
+                diya.setSteady(state.steady);
+                diya.setFlame(state.flame);
+            }
         } else {
-            if (icon != wifiIcon) {
-                wifiIcon = icon;
-                btnWifi.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0);
+            if (state.iconRes != wifiIcon) {
+                wifiIcon = state.iconRes;
+                btnWifi.setCompoundDrawablesRelativeWithIntrinsicBounds(state.iconRes, 0, 0, 0);
             }
-            ColorStateList tint = online ? wifiOnlineTint : wifiPlainTint;
-            if (wifiOnlineTint != null && btnWifi.getCompoundDrawableTintList() != tint) {
-                btnWifi.setCompoundDrawableTintList(tint);
+            if (diff.tintChanged && wifiOnlineTint != null) {
+                ColorStateList tint = state.online ? wifiOnlineTint : wifiPlainTint;
+                if (btnWifi.getCompoundDrawableTintList() != tint) {
+                    btnWifi.setCompoundDrawableTintList(tint);
+                }
             }
+        }
+
+        if (state.iconOnly) {
+            if (diff.contentDescriptionChanged
+                    && !TextUtils.equals(btnWifi.getContentDescription(), state.contentDescription)) {
+                btnWifi.setContentDescription(state.contentDescription);
+            }
+            if (!TextUtils.isEmpty(btnWifi.getText())) btnWifi.setText(null);
+        } else if (state.needsBadge) {
+            if (diff.textChanged || diff.iconChanged || layoutChanged) {
+                // Network name, then the green lock-and-VPN (or red "VPN off") capsule drawn in place of the word.
+                VpnBadge span = new VpnBadge(state.vpn ? getDrawable(R.drawable.ic_lock) : null, density);
+                // The pill has a maximum width and ellipsizes at the end, which would cut the badge off after
+                // a long network name, so shorten the name to whatever room the badge leaves. The Wi-Fi icon and its
+                // gap are counted by hand: until the pill has a resolved layout direction (the first call, from
+                // onResume, runs before that) getTotalPaddingStart/End leave the compound drawables out, which
+                // left the name about 31dp too much room and the badge cut off.
+                TextPaint paint = btnWifi.getPaint();
+                Drawable[] compound = btnWifi.getCompoundDrawablesRelative();
+                int iconRoom = compound[0] != null ? compound[0].getIntrinsicWidth() + btnWifi.getCompoundDrawablePadding() : 0;
+                float room = btnWifi.getMaxWidth() - btnWifi.getPaddingStart() - btnWifi.getPaddingEnd() - iconRoom
+                        - span.getSize(paint, state.badgeText, 0, state.badgeText.length(), null)
+                        - paint.measureText(" ") - 2 * density;
+                String name = TextUtils.ellipsize(state.baseText, paint, Math.max(0, room), TextUtils.TruncateAt.END).toString();
+                // A long badge ("VPN отключён") can leave room for a stub like "MT…", which says nothing and, after
+                // rounding, can push the badge itself out of the pill. Show the badge alone then. On Ethernet the
+                // icon already names the link, and "Ethernet" cut to "Ethe…" or not depended on the font size (#961),
+                // so Ethernet always shows the icon and the badge alone.
+                // The space stays even then: a line holding only the span gets no font metrics and collapses.
+                boolean stub = name.length() < state.baseText.length() && name.length() < 5;
+                String prefix = stub || state.ethernetIcon ? "" : name;
+                SpannableString label = new SpannableString(prefix + " " + state.badgeText);
+                label.setSpan(span, prefix.length() + 1, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (!TextUtils.equals(btnWifi.getText(), label)) btnWifi.setText(label);
+            }
+        } else if (diff.textChanged && !TextUtils.equals(btnWifi.getText(), state.displayText)) {
+            btnWifi.setText(state.displayText);
         }
     }
 

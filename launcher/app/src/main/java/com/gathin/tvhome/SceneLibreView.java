@@ -1511,6 +1511,13 @@ final class SceneLibreView extends FrameLayout {
                 return false;
             });
             root.setOnKeyListener((v, key, ev) -> {
+                if (ContextMenuKeys.isContextMenuKey(key)
+                        && boundItem != null
+                        && browseAdapter.source != CatalogSource.CONTINUE
+                        && browseAdapter.source != CatalogSource.TV) {
+                    if (ContextMenuKeys.isTrigger(ev)) openFeedback.accept(boundItem);
+                    return true;
+                }
                 if (ev.getAction() != KeyEvent.ACTION_DOWN) return false;
                 int pos = getBindingAdapterPosition();
                 if (pos == RecyclerView.NO_POSITION) return false;

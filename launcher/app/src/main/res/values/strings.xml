@@ -109,8 +109,8 @@
     <string name="library_app_info">App info</string>
     <string name="library_save_failed">Could not save the shortcut</string>
     <string name="library_recent">New · Add to Home</string>
-    <string name="library_hint_add">Press to add to Home · Hold for options</string>
-    <string name="library_hint_open">Press to open · Hold for options</string>
+    <string name="library_hint_add">Press to add to Home · Hold or Menu for options</string>
+    <string name="library_hint_open">Press to open · Hold or Menu for options</string>
     <plurals name="library_app_count">
         <item quantity="one">%1$d app</item>
         <item quantity="other">%1$d apps</item>
@@ -168,7 +168,7 @@
     <string name="show_app">Show on home</string>
     <string name="hidden_state">hidden</string>
     <string name="app_info">App information</string>
-    <string name="no_hidden_apps">No apps are hidden. Hold OK on an app to hide it.</string>
+    <string name="no_hidden_apps">No apps are hidden. Hold OK or press Menu on an app to hide it.</string>
     <string name="no_more_apps">All available apps are already in the dock.</string>
     <string name="dock_full_title">Dock full</string>
     <string name="dock_full_message">The dock fits %1$d apps on one row. Remove an app from the dock first to make room.</string>

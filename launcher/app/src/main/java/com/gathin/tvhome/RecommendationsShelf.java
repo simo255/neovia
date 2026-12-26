@@ -957,6 +957,14 @@ final class RecommendationsShelf {
                 return true;
             });
             card.setOnKeyListener((v, key, event) -> {
+                if (ContextMenuKeys.isContextMenuKey(key)) {
+                    int pos = getBindingAdapterPosition();
+                    if (pos < 0 || pos >= adapter.values.size()) return false;
+                    CatalogItem item = adapter.values.get(pos);
+                    if ("tv".equals(item.type) || source == CatalogSource.CONTINUE) return false;
+                    if (ContextMenuKeys.isTrigger(event)) feedbackMenu(item);
+                    return true;
+                }
                 if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
                 if (key == KeyEvent.KEYCODE_DPAD_DOWN) { focusDock.run(); return true; }
                 if (key == KeyEvent.KEYCODE_DPAD_UP) { (refined ? sources[source] : (secondary() ? showTab : movieTab)).requestFocus(); return true; }

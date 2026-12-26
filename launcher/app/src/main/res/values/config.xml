@@ -215,8 +215,8 @@
          so its corners are concentric with the tiles' and the spacing reads even. false (the default) keeps the fixed
          14dp above and below, up to 22dp at the sides and 26dp corners. Can also be set with "dock_even_padding": true in a theme's config.json. -->
     <bool name="dock_even_padding">false</bool>
-    <!-- A reorder button (two arrows) in the top bar. Off by default: reordering is also in the Settings
-         button's long-press menu, so it needs no extra button on screen. -->
+    <!-- A reorder button (two arrows) in the top bar. Off by default: reordering is also in the Quick menu
+         and Settings button's long-press menu, so it needs no extra button on screen. -->
     <bool name="reorder_button">false</bool>
     <!-- Wi-Fi and Settings as round icon-only buttons (the network name moves to the talkback description);
          Inputs keeps its label. -->
@@ -256,8 +256,8 @@
          group falls back to the whole collection; empty rotates through every picture. A theme can set
          "wallpaper_moods" as an object. -->
     <string name="wallpaper_moods" translatable="false"></string>
-    <!-- Hold OK on a tile opens a small menu: Move (picks the tile up for reordering), Remove from Home (only with
-         app_library) and App info. false keeps the old behaviour: holding OK opens the app's App info page.
+    <!-- Hold OK or press Menu on a tile opens a small menu: Move (picks the tile up for reordering), Remove from
+         Home (only with app_library) and App info. false keeps the default app actions menu on Hold OK or Menu.
          Can also be set with "tile_menu": true in a theme's config.json. -->
     <bool name="tile_menu">false</bool>
 

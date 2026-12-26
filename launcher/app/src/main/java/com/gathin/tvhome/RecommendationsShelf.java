@@ -70,6 +70,9 @@ final class RecommendationsShelf {
     private int lastFocusedCard;
     private String lastFocusedKey = "";
     private boolean returningFromItem;
+    private int pendingRestorePosition = -1;
+    private String pendingRestoreKey = "";
+    private boolean pendingRestoreFocus;
     private boolean showSeries, dockVisible = true, enabled;
     private boolean fitsAboveDock = true;
     private float lastDockTop;
@@ -246,7 +249,15 @@ final class RecommendationsShelf {
         emptyPanel.setVisibility(View.GONE);
         content.addView(emptyPanel, new FrameLayout.LayoutParams(-1, -1));
         panel.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
-        repository.listen(changedSource -> { if (changedSource == source) render(); });
+        repository.onHydrated(() -> {
+            updateEnhancedLabel();
+            updateVisibility();
+            render();
+        });
+        repository.listen(changedSource -> {
+            updateEnhancedLabel();
+            if (changedSource == source) render();
+        });
         tv.listen(() -> { if (source == TV) render(); });
         nuvio.listen(() -> {
             if (source == CatalogSource.CONTINUE || source == CatalogSource.LIBRARY || source == CatalogSource.NUVIO_CATALOGS) {
@@ -339,10 +350,18 @@ final class RecommendationsShelf {
         });
         return view;
     }
+    private void updateEnhancedLabel() {
+        int label = repository.enhanced() ? R.string.reco_discover : R.string.reco_recent;
+        if (sourceNames[CatalogSource.RECENT] != label) {
+            sourceNames[CatalogSource.RECENT] = label;
+            if (sources[CatalogSource.RECENT] != null) sources[CatalogSource.RECENT].setText(label);
+        }
+    }
     private void source(int selected, boolean refresh) {
         if (pendingTabSwitch != null) { host.removeCallbacks(pendingTabSwitch); pendingTabSwitch = null; }
         if (source == CatalogSource.CONTINUE && selected != source) nuvio.pause();
         source = selected; pendingFocus = -1; lastFocusedCard = 0; lastFocusedKey = ""; selectedPreviewPos = -1;
+        clearPendingRestore();
         activity.getSharedPreferences("recommendations", 0).edit().putInt("source", source).apply();
         for (int i : CatalogSource.displayOrder()) {
             if (refined) sources[i].setSelected(i == source);
@@ -353,6 +372,7 @@ final class RecommendationsShelf {
     }
     private void category(boolean series) {
         pendingFocus = -1; lastFocusedCard = 0; lastFocusedKey = "";
+        clearPendingRestore();
         if (source == TV) {
             tvResume = series;
             activity.getSharedPreferences("recommendations", 0).edit().putBoolean("tv_resume", series).apply();
@@ -594,18 +614,34 @@ final class RecommendationsShelf {
     boolean focused() { return host.hasFocus(); }
     boolean returningFromItem() { return returningFromItem; }
     void returnedFromItem() { returningFromItem = false; }
+    private void clearPendingRestore() {
+        pendingRestorePosition = -1;
+        pendingRestoreKey = "";
+        pendingRestoreFocus = false;
+    }
     void saveNavigation(android.os.Bundle state) {
         state.putInt("recommendation_position", lastFocusedCard);
         state.putString("recommendation_key", lastFocusedKey);
         state.putBoolean("recommendation_return", returningFromItem);
     }
     void restoreNavigation(android.os.Bundle state) {
+        int savedPosition = Math.max(0, state.getInt("recommendation_position", 0));
         lastFocusedKey = state.getString("recommendation_key", "");
-        lastFocusedCard = Math.max(0, RecommendationFocus.position(adapter.values, lastFocusedKey,
-                state.getInt("recommendation_position", 0)));
         returningFromItem = state.getBoolean("recommendation_return", false);
+        if (adapter.values.isEmpty()) {
+            lastFocusedCard = savedPosition;
+            pendingRestorePosition = savedPosition;
+            pendingRestoreKey = lastFocusedKey;
+            pendingRestoreFocus = returningFromItem;
+        } else {
+            lastFocusedCard = Math.max(0, RecommendationFocus.position(adapter.values, lastFocusedKey, savedPosition));
+            clearPendingRestore();
+        }
     }
-    boolean focusPreviousCard() { return focusCard(lastFocusedCard); }
+    boolean focusPreviousCard() {
+        if (adapter.getItemCount() == 0 && pendingRestorePosition >= 0) pendingRestoreFocus = true;
+        return focusCard(lastFocusedCard);
+    }
     boolean focusCard(int preferred) {
         if (!visible()) return false;
         if (adapter.getItemCount() == 0) {
@@ -818,8 +854,12 @@ final class RecommendationsShelf {
             boolean contextChanged = renderedSource != source || renderedSecondary != secondary();
             boolean resumeChanged = !resumeSignature.equals(signature.toString());
             List<CatalogItem> replacement = new ArrayList<>(limited);
-            String focusedKey = contextChanged ? "" : lastFocusedKey;
+            boolean applyPendingRestore = !contextChanged && !replacement.isEmpty() && pendingRestorePosition >= 0;
+            String focusedKey = applyPendingRestore ? pendingRestoreKey : (contextChanged ? "" : lastFocusedKey);
+            int fallbackPosition = applyPendingRestore ? pendingRestorePosition : lastFocusedCard;
             boolean restoreFocus = !contextChanged && list.hasFocus();
+            boolean restoreHydratedFocus = applyPendingRestore && pendingRestoreFocus;
+            if (applyPendingRestore) clearPendingRestore();
             resumeSignature = signature.toString();
             renderedSource = source; renderedSecondary = secondary();
             // Keep in-flight images on ordinary refreshes. A different catalog cancels obsolete work.
@@ -828,7 +868,9 @@ final class RecommendationsShelf {
                 if (artworkRequest != null) host.removeCallbacks(artworkRequest);
                 if (heroArtwork != null) { heroArtwork.animate().cancel(); heroArtwork.setTag(null); heroArtwork.setImageDrawable(null); }
                 values.clear(); values.addAll(replacement);
-                lastFocusedCard = Math.max(0, RecommendationFocus.position(values, focusedKey, lastFocusedCard));
+                if (!values.isEmpty() || pendingRestorePosition < 0) {
+                    lastFocusedCard = Math.max(0, RecommendationFocus.position(values, focusedKey, fallbackPosition));
+                }
                 selectedPreviewPos = -1;
                 notifyDataSetChanged();
             } else {
@@ -850,12 +892,14 @@ final class RecommendationsShelf {
                             }
                         });
                 values.clear(); values.addAll(replacement);
-                lastFocusedCard = Math.max(0, RecommendationFocus.position(values, focusedKey, lastFocusedCard));
+                if (!values.isEmpty() || pendingRestorePosition < 0) {
+                    lastFocusedCard = Math.max(0, RecommendationFocus.position(values, focusedKey, fallbackPosition));
+                }
                 diff.dispatchUpdatesTo(this);
             }
             final int restoredPosition = lastFocusedCard;
-            if (restoreFocus) list.postOnAnimation(() -> {
-                if (visible() && list.hasFocus()) focusCard(restoredPosition);
+            if (restoreFocus || restoreHydratedFocus) list.postOnAnimation(() -> {
+                if (visible() && (restoreHydratedFocus || list.hasFocus())) focusCard(restoredPosition);
             });
             if (preview != null) {
                 if (values.isEmpty()) {

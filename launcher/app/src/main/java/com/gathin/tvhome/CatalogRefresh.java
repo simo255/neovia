@@ -25,4 +25,10 @@ final class CatalogRefresh {
         failed = true;
         retries.failed(elapsedTime, status);
     }
+
+    void reset() {
+        succeededAt = -1;
+        failed = false;
+        retries.reset();
+    }
 }

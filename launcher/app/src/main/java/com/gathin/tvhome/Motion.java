@@ -5,8 +5,8 @@ import androidx.dynamicanimation.animation.SpringForce;
 
 /** Reduced motion (config.xml reduced_motion): the one spring and the one time limit every animation uses then. */
 final class Motion {
-    static final int FOCUS_MS = 150;
-    static final int PAGE_MS = 180;
+    static final int FOCUS_MS = 110;
+    static final int PAGE_MS = 140;
 
     /** Cancel an interrupted entrance without leaving an invisible or displaced page behind. */
     static void reset(android.view.View view) {

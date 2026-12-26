@@ -394,7 +394,7 @@
         </FrameLayout>
     </LinearLayout>
 
-    <!-- Optional private Stremio/Trakt shelf; grid and header keep upstream layout behavior. -->
+    <!-- Optional Nuvio shelf; grid and header keep upstream layout behavior. -->
     <FrameLayout
         android:id="@+id/recommendationShelf"
         android:layout_width="match_parent"

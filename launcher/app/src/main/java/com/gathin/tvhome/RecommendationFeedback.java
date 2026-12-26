@@ -9,7 +9,7 @@ import java.nio.charset.StandardCharsets;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Private, account-bound choices. Does not write to Stremio or Trakt. */
+/** Private, account-bound choices. Does not write to Nuvio unless choice sync is enabled. */
 final class RecommendationFeedback {
     private final AtomicFile file;
     private final String account;

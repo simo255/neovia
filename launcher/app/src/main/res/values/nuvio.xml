@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="recommendation_nuvio" type="id" />
+    <item name="nuvio_account" type="id" />
+    <string name="nuvio_resume">Continue</string>
+    <string name="nuvio_in_progress">In progress</string>
+    <string name="nuvio_upcoming">Coming next</string>
+    <string name="nuvio_connect">Connect Nuvio</string>
+    <string name="nuvio_disconnect">Disconnect Nuvio</string>
+    <string name="nuvio_disconnect_detail">Remove the Nuvio session and saved Continue, Library, and addon caches from this launcher? Your Nuvio account stays unchanged.</string>
+    <string name="nuvio_setup">Nuvio · Connect your account to see your progress, library, and addon catalogs.</string>
+    <string name="nuvio_session_expired">Nuvio · Session expired. Select Connect Nuvio.</string>
+    <string name="nuvio_resume_empty">Nuvio · Nothing to resume. Start a title in Nuvio, then refresh here.</string>
+    <string name="nuvio_upcoming_empty">Nuvio · No dated upcoming episodes found for the followed series checked.</string>
+    <string name="nuvio_addons_empty">Nuvio · No catalog addons synced yet. Add a catalog addon in Nuvio, then refresh.</string>
+    <string name="nuvio_minutes_left">%1$d min left</string>
+    <string name="nuvio_next_episode">Next episode</string>
+    <string name="nuvio_new_episode">New episode</string>
+    <string name="nuvio_not_released">This episode has not been released yet.</string>
+    <string name="nuvio_new_code">New code</string>
+    <string name="nuvio_qr_description">Scan with your phone to connect Nuvio</string>
+    <string name="nuvio_pair_loading">Preparing your Nuvio connection…</string>
+    <string name="nuvio_pair_instructions">Scan with your phone and approve in Nuvio.\nOr open %1$s\nCode: %2$s</string>
+    <string name="nuvio_pair_expired">Code expired. Select New code to try again.</string>
+    <string name="nuvio_pair_error">Unable to connect. Check your network, then select New code.</string>
+</resources>

@@ -1,6 +1,6 @@
 package com.gathin.tvhome;
 
-/** When a foreground Stremio library read is due. Times are SystemClock.elapsedRealtime() values. */
+/** When a foreground Nuvio account sync is due. Times are SystemClock.elapsedRealtime() values. */
 final class AccountRefresh {
     enum Trigger { FORCE, FOREGROUND, TICK }
     static final long FOREGROUND_GAP_MS = 60_000L, PERIODIC_MS = 15 * 60_000L;

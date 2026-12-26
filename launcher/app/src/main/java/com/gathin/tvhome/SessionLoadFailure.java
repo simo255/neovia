@@ -1,5 +1,5 @@
 package com.gathin.tvhome;
-/** A stored Stremio session is deleted only when it can never decrypt again; Keystore hiccups keep it. */
+/** A stored Nuvio session is deleted only when it can never decrypt again; Keystore hiccups keep it. */
 final class SessionLoadFailure {
     private SessionLoadFailure() { }
     static boolean definitive(Throwable failure) {

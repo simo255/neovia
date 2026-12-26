@@ -5,56 +5,50 @@ Neovia is a customizable Android TV launcher built on [Gathin23/cleanyourtv](htt
 The recommendation integration has been tested on an **onn Streaming Device 4K Pro, Android TV 12**.
 Other firmware needs its own compatibility check.
 
-Cette version ajoute les recommandations Stremio/Trakt, un dock de sept applications modifiable
+Cette version ajoute la connexion Nuvio (Reprendre, Bibliothèque et catalogues d’extensions synchronisés), un dock de sept applications modifiable
 avec la télécommande, un menu rapide et un indicateur VPN. Chaque utilisateur connecte son
-propre catalogue : aucun compte, historique personnel ou lien privé n'est inclus dans le code.
+propre compte : aucun compte, historique personnel ou lien privé n'est inclus dans le code.
 
 The app is named **Neovia**. Its Android package remains `com.gathin.tvhome` so updates with
 the same signing key keep the existing installation and private app data. The cinema theme remains
 in `themes/nocturne/` for compatibility with existing setups.
 
-Current recommendations use **Watchly ElfHosted**, configured with Stremio history. See
-[the current connection guide](docs/watchly.md). Earlier numbered feature notes below may refer to
-Trakt, which was the previous provider; those connection instructions are superseded.
+Current recommendations use your connected **Nuvio** account (tested target: **Nuvio+IPTV**, `com.nuvio.tv`,
+with fallback to `com.nuvio.app` and `com.nuvio.tv.launcher`). Stremio and Watchly integrations have been
+removed from Neovia.
 
 ## What Neovia adds
 
-- **Stremio Continue / Reprendre**: opt-in QR sign-in to your Stremio account, separate from the Trakt
-  catalog connection. Resume films and series with progress, remaining minutes and the exact episode
-  link. A Coming next view lists dated upcoming episodes for up to eight recently watched/followed
-  IMDb series checked per refresh. Session keys are encrypted using Android Keystore; disconnecting
-  deletes this launcher's session and resume cache. Nothing is uploaded to your library or taste profile.
-  Select **Continue → Connect Stremio**, scan the QR with your phone and approve on Stremio's site.
-- **Trakt**: Movies and TV shows from your existing official Stremio **Trakt Integration**
-  add-on, with known watched movies, confirmed completed series and duplicates excluded. A local
-  positive-viewing profile can refine ordering. OK opens the title in Stremio.
+- **Nuvio Continue / Reprendre**: opt-in QR TV sign-in to your Nuvio account via `https://nuvio.tv/tv-login`
+  (Supabase backend `https://api.nuvio.tv`). Resume movies and series with progress, remaining minutes and
+  direct stream launch extras into Nuvio+IPTV. A Coming next view lists dated upcoming episodes for up to
+  eight recently watched/followed IMDb series checked per refresh. Session tokens are encrypted using
+  Android Keystore (`AES/GCM`); disconnecting deletes this launcher's session and local Nuvio caches
+  (as well as any legacy Stremio cache files). Select **Continue → Connect Nuvio**, scan the QR with your
+  phone and approve on Nuvio's site.
+- **Nuvio Library / Bibliothèque**: Movies and TV shows synced from your Nuvio account library.
+  OK opens the title directly in Nuvio (`nuvio://detail/{type}/{id}`).
+- **Nuvio Catalogs / Catalogues Nuvio**: pulls non-search catalogs from your enabled, synced Nuvio addons
+  (excluding Cinemeta, which powers New releases and Trending). Local positive-viewing preferences refine
+  ordering.
 - **Trending / Tendances**: public **Popular** movie/show catalogs from official Cinemeta,
   identified on screen and independent of your account history.
 - **New releases / Nouveautés**: official Cinemeta catalogs for the current year and two previous years,
   deduplicated and ordered by known release date. Upcoming and undated entries are excluded.
   For shows this means their premiere, not a new season of an older show.
 - **Simple recommendation shelf**: one control row and a full-width poster row, without a side
-  summary or year selector. Trakt and Popular automatically retain only the current
-  release year and two previous years (2024–2026 in 2026), even with a saved all-years setting. This applies to fetched and saved catalogs, before display.
-  The header and catalog menu show Trakt, Continue, New releases and Trending; older
-  saved Google TV/Watchlist/My apps selections return to Trakt without renumbering stored source IDs.
+  summary or year selector. Trending automatically retains only the current release year and two
+  previous years (2024–2026 in 2026). Nuvio Library and Nuvio Catalogs keep all valid years.
+  The header and catalog menu show Continue, Library, Nuvio Catalogs, New releases and Trending;
+  older saved TV/Google TV selections return to Continue without renumbering stored source IDs.
 - **Positive-only viewing preferences**: a confirmed completed series is a positive example;
   unfinished viewing stays neutral. Hold OK for More like this, Not interested, Finished or Undo.
-  Preferences remain private and refine Trakt/New releases, with a small diversity pass.
-  Manual hidden/seen choices are explicit. No feedback is uploaded to accounts.
-- **Optional season-aware discovery (2.32)**: separate film/series taste, reviewed season rules,
-  shared watched exclusions and a recent/all-years menu switch. Discover broadens Cinemeta to bounded
-  year, genre and Featured pages, retaining some previous discoveries within the 300-title cap.
-  Enhanced mode starts with all years unless a period was explicitly saved. Ranking adapts to usable
-  positive history and diversifies the first 20 results using genres, cast and directors.
-  Available cast/director metadata enriches the local ranking without
-  sending private history IDs for extra metadata lookups. Enable `recommendation_options.enhanced`
-  in private configuration; see [the schema and limits](docs/recommendations.md#optional-season-aware-discovery-232).
-  No AI model is used. This version requires its own on-TV validation before deployment.
-- **Automatic watched exclusions (2.33)**: with enhanced recommendations and Stremio connected,
-  returning Home refreshes Stremio viewing independently of catalog refreshes. Movies marked watched
-  and completed series are removed from Trakt, Discover and Trending. Private account-bound summaries
-  survive restarts; changed series share the existing eight metadata-lookup slots with Continue.
+  Preferences remain private and refine Nuvio Catalogs/New releases, with a small diversity pass.
+  Manual hidden/seen choices are explicit.
+- **Automatic watched exclusions**: with Nuvio connected, returning Home refreshes Nuvio watched history
+  and removes watched movies and completed series from Nuvio Catalogs, Discover and Trending.
+  Optional **Home catalogs → Sync watched choices to Nuvio** pushes explicit watched/finished choices
+  back to your Nuvio account. "More like this" and "Not interested" remain local.
 - **Optional TMDB enrichment**: public recent candidates with IMDb mappings join New releases when
   the user's own private TMDB API read token is configured. Cinemeta remains usable without it.
 - **Optional weather on Home**: a compact today/tomorrow band with daily highs/lows, conditions and
@@ -139,29 +133,28 @@ debloat/install scripts and model examples are inherited from upstream and need 
 Updating an existing install requires the same signing key. Build from your original development
 environment if you want to preserve its app data; an APK signed by a different key will not update it.
 
-## Connect Stremio + Watchly
+## Connect Nuvio
 
-Follow the [Watchly ElfHosted setup guide](docs/watchly.md). Connect Stremio as Watchly's history
-source, validate your TMDB key, enable Top Picks for movies and series, save and install the add-on,
-then privately provision its manifest URL on Home. Reprendre retains its separate Stremio QR session.
+Select **Continue → Connect Nuvio** (or **Menu → Home catalogs → Connect Nuvio**), scan the QR code
+on your phone (or open the shown `https://nuvio.tv/tv-login` link and enter the code), and approve the
+sign-in. Neovia exchanges the code for an encrypted Nuvio session, refreshes JWTs automatically, and
+syncs Continue Watching, Library, watched history, and enabled catalog addons from profile 1.
 
-The launcher no longer accepts the former Trakt Integration catalog URL. When replacing that
-integration, preserve local choices with an explicit account-fingerprint migration and clear only
-old private catalog caches. The Watchly guide explains the migration and privacy boundaries.
-Choices stay local by default. Optional **Home content → Sync choices to Stremio** sends saved and
-future explicit positive/watched choices to Stremio, then requests a Watchly refresh. Hidden choices
-stay local. The launcher does not report playback or update Trakt accounts.
+Choices stay local by default. Optional **Home catalogs → Sync watched choices to Nuvio** sends
+saved and future explicit watched/finished choices to Nuvio. Hidden and "More like this" choices stay
+local. All poster and resume actions target **Nuvio+IPTV (`com.nuvio.tv`)** first, falling back to
+`com.nuvio.app` and `com.nuvio.tv.launcher`.
 
 ## Customize
 
 The optional `themes/nocturne` theme provides a dark, readable Home layout: complete posters,
 larger two-line titles, opaque caption panels, visible app names and a white focus outline.
-Sources and categories share one navigation row. Refresh and Stremio disconnect remain in
-**Menu → Home catalogs**; an unconnected Stremio view shows a large explanation and Connect button.
+Sources and categories share one navigation row. Refresh and Nuvio disconnect remain in
+**Menu → Home catalogs**; an unconnected Nuvio view shows a large explanation and Connect button.
 Up from a poster returns to the active source, Down returns to the dock, and another Down opens
 the app grid. The `refined_home` switch is off for other themes.
 
-The starter dock lists Stremio, YouTube, Prime Video and Netflix, with capacity for seven apps.
+The starter dock lists Nuvio+IPTV, YouTube, Prime Video and Netflix, with capacity for seven apps.
 Choose any installed apps and their order from the TV; no device owner's favorites are bundled.
 Missing applications are skipped. Use **Menu → Edit dock**, or hold OK on an app tile, to choose
 your own order. Removing an app from the dock leaves it in the grid; hiding affects this launcher

@@ -24,7 +24,7 @@ final class CatalogDiscovery {
         return recommendations(items, source, today, true);
     }
     static List<CatalogItem> recommendations(List<CatalogItem> items, int source, LocalDate today, boolean recentOnly) {
-        if (source != CatalogSource.WATCHLY && source != CatalogSource.GOOGLE
+        if (source != CatalogSource.GOOGLE
                 && source != CatalogSource.TRENDING && source != CatalogSource.RECENT) return new ArrayList<>(items);
         List<CatalogItem> result = new ArrayList<>();
         for (CatalogItem item : items) {

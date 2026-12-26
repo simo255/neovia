@@ -17,7 +17,7 @@ public class DiscoveryTasteTest {
             RecommendationTaste liked = taste(new JSONArray(), new JSONArray()
                     .put(new JSONObject(record.toString()).put("decision", RecommendationTaste.MORE)), new JSONArray());
             CatalogItem same = new CatalogItem(record), another = new CatalogItem(record("tt9", type, "Crime"));
-            assertTrue(both.apply(Arrays.asList(same), CatalogSource.WATCHLY).isEmpty());
+            assertTrue(both.apply(Arrays.asList(same), CatalogSource.NUVIO_CATALOGS).isEmpty());
             assertTrue(both.apply(Arrays.asList(same), CatalogSource.RECENT).isEmpty());
             assertEquals(liked.score(another), both.score(another), 0);
             RecommendationTaste imported = taste(new JSONArray().put(new JSONObject(record.toString()).put("completed", true)), combined, new JSONArray());
@@ -31,7 +31,7 @@ public class DiscoveryTasteTest {
                 .put("seasons", new JSONArray().put(SeasonViewingTest.season(1, 8, 8, "watched")));
         RecommendationTaste both = taste(new JSONArray(), new JSONArray().put(choice), new JSONArray().put(unfinished));
         assertTrue(both.learned());
-        assertTrue(both.apply(Arrays.asList(new CatalogItem(record("tt1", "series", "Crime"))), CatalogSource.WATCHLY).isEmpty());
+        assertTrue(both.apply(Arrays.asList(new CatalogItem(record("tt1", "series", "Crime"))), CatalogSource.NUVIO_CATALOGS).isEmpty());
     }
     private JSONObject record(String id, String type, String genre) throws Exception {
         return new JSONObject().put("id", id).put("type", type).put("name", id).put("genres", new JSONArray().put(genre));
@@ -60,7 +60,7 @@ public class DiscoveryTasteTest {
         JSONArray old = new JSONArray().put(record("tt1", "series", "Crime").put("completed", true));
         RecommendationTaste taste = taste(old, new JSONArray().put(record("tt1", "series", "Crime").put("decision", "completed")), new JSONArray().put(viewed));
         assertTrue(taste.learned());
-        assertEquals(1, taste.apply(Arrays.asList(new CatalogItem(viewed)), CatalogSource.WATCHLY).size());
+        assertEquals(1, taste.apply(Arrays.asList(new CatalogItem(viewed)), CatalogSource.NUVIO_CATALOGS).size());
     }
     @Test public void bothCompletionChoicesReturnForNewAiredSeasonAndRetainTheirTasteWeight() throws Exception {
         CatalogItem candidate = new CatalogItem(record("tt2", "series", "Crime"));
@@ -75,15 +75,15 @@ public class DiscoveryTasteTest {
             JSONObject next = SeasonViewingTest.season(2, 8, 0, "").put("aired", 0).put("future", 8);
             current.getJSONArray("seasons").put(next);
             RecommendationTaste upcoming = taste(new JSONArray(), choices, new JSONArray().put(current));
-            assertTrue(upcoming.apply(Arrays.asList(new CatalogItem(current)), CatalogSource.WATCHLY).isEmpty());
+            assertTrue(upcoming.apply(Arrays.asList(new CatalogItem(current)), CatalogSource.NUVIO_CATALOGS).isEmpty());
             next.put("aired", 1).put("future", 7);
             RecommendationTaste aired = taste(new JSONArray(), choices, new JSONArray().put(current));
-            for (int source : new int[]{CatalogSource.WATCHLY, CatalogSource.RECENT, CatalogSource.TRENDING})
+            for (int source : new int[]{CatalogSource.NUVIO_CATALOGS, CatalogSource.RECENT, CatalogSource.TRENDING})
                 assertEquals(decision, 1, aired.apply(Arrays.asList(new CatalogItem(current)), source).size());
             assertEquals(score, aired.score(candidate), 0);
             next.put("aired", 8).put("future", 0).put("watched", 8);
             assertTrue(taste(new JSONArray(), choices, new JSONArray().put(current))
-                    .apply(Arrays.asList(new CatalogItem(current)), CatalogSource.WATCHLY).isEmpty());
+                    .apply(Arrays.asList(new CatalogItem(current)), CatalogSource.NUVIO_CATALOGS).isEmpty());
         }
     }
     @Test public void newManualCompletionOverridesReviewedSeasonsButNotANewSeason() throws Exception {
@@ -99,10 +99,10 @@ public class DiscoveryTasteTest {
     @Test public void watchedExclusionsAreSharedButWatchlistAndGoogleRemainIntact() throws Exception {
         RecommendationTaste taste = taste(new JSONArray().put(record("tt1", "series", "Crime").put("completed", true)), new JSONArray(), new JSONArray());
         List<CatalogItem> input = Arrays.asList(new CatalogItem(record("tt90", "movie", "Crime")), new CatalogItem(record("tt1", "series", "Crime")), new CatalogItem(record("tt2", "series", "Comedy")));
-        for (int source : new int[]{CatalogSource.WATCHLY, CatalogSource.RECENT, CatalogSource.TRENDING}) {
+        for (int source : new int[]{CatalogSource.NUVIO_CATALOGS, CatalogSource.RECENT, CatalogSource.TRENDING}) {
             List<CatalogItem> result = taste.apply(input, source); assertEquals(1, result.size()); assertEquals("tt2", result.get(0).id);
         }
-        assertEquals(input, taste.apply(input, CatalogSource.WATCHLIST)); assertEquals(input, taste.apply(input, CatalogSource.GOOGLE));
+        assertEquals(input, taste.apply(input, CatalogSource.LIBRARY)); assertEquals(input, taste.apply(input, CatalogSource.GOOGLE));
     }
     @Test public void metadataSignalsUseCastAndDirectorsAndSurviveCacheRoundTrip() throws Exception {
         JSONObject completed = record("tt1", "movie", "Drama").put("completed", true)
@@ -119,7 +119,7 @@ public class DiscoveryTasteTest {
         RecommendationTaste duplicate = taste(new JSONArray().put(completed), new JSONArray().put(record("tt1", "series", "Crime").put("decision", "completed")), new JSONArray());
         CatalogItem candidate = new CatalogItem(record("tt2", "series", "Crime"));
         assertEquals(imported.score(candidate), duplicate.score(candidate), 0);
-        List<CatalogItem> result = duplicate.apply(Arrays.asList(candidate), CatalogSource.WATCHLY);
+        List<CatalogItem> result = duplicate.apply(Arrays.asList(candidate), CatalogSource.NUVIO_CATALOGS);
         assertEquals(Arrays.asList(candidate), result);
     }
     @Test public void knownMovieMetadataIsPositiveButAnUnknownMovieIsNot() throws Exception {
@@ -134,7 +134,7 @@ public class DiscoveryTasteTest {
                 c = new CatalogItem(record("tt3", "movie", "Crime")), neutral = new CatalogItem(record("tt4", "movie", "Comedy"));
         assertTrue(profile.score(a) > 0);
         assertEquals(0, profile.score(neutral), 0);
-        assertEquals(Arrays.asList(a, b, c, neutral), profile.apply(Arrays.asList(a, b, c, neutral), CatalogSource.WATCHLY));
+        assertEquals(Arrays.asList(a, b, c, neutral), profile.apply(Arrays.asList(a, b, c, neutral), CatalogSource.NUVIO_CATALOGS));
     }
     @Test public void establishedTastePromotesDistantMatchesInDiscoverButPreservesWatchlyTopPick() throws Exception {
         JSONArray sparse = new JSONArray().put(record("tt90", "movie", "Crime").put("completed", true));
@@ -143,11 +143,11 @@ public class DiscoveryTasteTest {
         List<CatalogItem> candidates = new java.util.ArrayList<>();
         for (int i = 1; i < 20; i++) candidates.add(new CatalogItem(record("tt" + i, "movie", "Comedy")));
         CatalogItem match = new CatalogItem(record("tt20", "movie", "Crime")); candidates.add(match);
-        assertSame(candidates.get(0), taste(sparse, new JSONArray(), new JSONArray()).apply(candidates, CatalogSource.WATCHLY).get(0));
+        assertSame(candidates.get(0), taste(sparse, new JSONArray(), new JSONArray()).apply(candidates, CatalogSource.NUVIO_CATALOGS).get(0));
         RecommendationTaste profile = taste(established, new JSONArray(), new JSONArray());
-        assertSame(candidates.get(0), profile.apply(candidates, CatalogSource.WATCHLY).get(0));
+        assertSame(candidates.get(0), profile.apply(candidates, CatalogSource.NUVIO_CATALOGS).get(0));
         assertSame(match, profile.apply(candidates, CatalogSource.RECENT).get(0));
-        assertTrue(profile.apply(candidates, CatalogSource.WATCHLY).indexOf(match) < 19);
+        assertTrue(profile.apply(candidates, CatalogSource.NUVIO_CATALOGS).indexOf(match) < 19);
     }
     @Test public void metadataFreeHistoryAndOtherMediaDoNotInflateConfidence() throws Exception {
         JSONArray sparse = new JSONArray().put(record("tt90", "movie", "Crime").put("completed", true));
@@ -158,8 +158,8 @@ public class DiscoveryTasteTest {
         }
         List<CatalogItem> items = Arrays.asList(new CatalogItem(record("tt1", "movie", "Comedy")),
                 new CatalogItem(record("tt2", "movie", "Comedy")), new CatalogItem(record("tt3", "movie", "Crime")));
-        assertEquals(taste(sparse, new JSONArray(), new JSONArray()).apply(items, CatalogSource.WATCHLY),
-                taste(noisy, new JSONArray(), new JSONArray()).apply(items, CatalogSource.WATCHLY));
+        assertEquals(taste(sparse, new JSONArray(), new JSONArray()).apply(items, CatalogSource.NUVIO_CATALOGS),
+                taste(noisy, new JSONArray(), new JSONArray()).apply(items, CatalogSource.NUVIO_CATALOGS));
     }
     @Test public void firstScreenDiversifiesFullGenreSetsEvenWhenLeadingGenreMatches() throws Exception {
         JSONArray choices = new JSONArray().put(record("tt90", "movie", "Crime").put("decision", "more"))
@@ -170,7 +170,7 @@ public class DiscoveryTasteTest {
         CatalogItem c = new CatalogItem(record("tt3", "movie", "Drama").put("genres", new JSONArray().put("Drama").put("Comedy")));
         List<CatalogItem> input = Arrays.asList(a, b, c);
         assertEquals(Arrays.asList(a, c, b), profile.apply(input, CatalogSource.RECENT));
-        assertEquals(input, profile.apply(input, CatalogSource.WATCHLY));
+        assertEquals(input, profile.apply(input, CatalogSource.NUVIO_CATALOGS));
         assertEquals(Arrays.asList(a, b, c), input);
         assertEquals(input, profile.apply(input, CatalogSource.TRENDING));
     }
@@ -181,15 +181,15 @@ public class DiscoveryTasteTest {
         CatalogItem b = new CatalogItem(record("tt2", "movie", "Crime").put("cast", new JSONArray().put("Actor A")).put("director", "Director A"));
         CatalogItem c = new CatalogItem(record("tt3", "movie", "Crime").put("cast", new JSONArray().put("Actor B")).put("director", "Director B"));
         assertEquals(Arrays.asList(a, c, b), profile.apply(Arrays.asList(a, b, c), CatalogSource.RECENT));
-        assertEquals(Arrays.asList(a, b, c), profile.apply(Arrays.asList(a, b, c), CatalogSource.WATCHLY));
+        assertEquals(Arrays.asList(a, b, c), profile.apply(Arrays.asList(a, b, c), CatalogSource.NUVIO_CATALOGS));
     }
     @Test public void largeCatalogIsDeterministicAndDoesNotLoseOrDuplicateTitles() throws Exception {
         RecommendationTaste profile = taste(new JSONArray(), new JSONArray()
                 .put(record("tt900", "movie", "Crime").put("decision", "more")), new JSONArray());
         List<CatalogItem> input = new java.util.ArrayList<>();
         for (int i = 1000; i < 1300; i++) input.add(new CatalogItem(record("tt" + i, "movie", i % 4 == 0 ? "Comedy" : "Crime")));
-        List<CatalogItem> output = profile.apply(input, CatalogSource.WATCHLY);
+        List<CatalogItem> output = profile.apply(input, CatalogSource.NUVIO_CATALOGS);
         assertEquals(300, output.size()); assertEquals(new java.util.HashSet<>(input), new java.util.HashSet<>(output));
-        assertEquals(output, profile.apply(input, CatalogSource.WATCHLY));
+        assertEquals(output, profile.apply(input, CatalogSource.NUVIO_CATALOGS));
     }
 }

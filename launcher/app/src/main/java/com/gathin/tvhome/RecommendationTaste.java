@@ -14,7 +14,7 @@ import java.util.Set;
 
 /** Completed viewing is positive. Incomplete/unknown viewing contributes no negative signal. */
 final class RecommendationTaste {
-    static final double WATCHLY_LOCAL_WEIGHT = .25;
+    static final double NUVIO_LOCAL_WEIGHT = .25;
     static double blendRank(int position, double normalizedTaste, double localWeight) {
         return localWeight * normalizedTaste + (1 - localWeight) / (1 + position / 20.0);
     }
@@ -101,8 +101,8 @@ final class RecommendationTaste {
     }
     List<CatalogItem> apply(List<CatalogItem> items, int source) {
         if (discovery != null) return discovery.apply(items, source);
-        if (source == CatalogSource.TV || source == CatalogSource.WATCHLIST) return new ArrayList<>(items);
-        boolean personalized = source == CatalogSource.WATCHLY || source == CatalogSource.RECENT;
+        if (source == CatalogSource.TV || source == CatalogSource.LIBRARY) return new ArrayList<>(items);
+        boolean personalized = source == CatalogSource.NUVIO_CATALOGS || source == CatalogSource.RECENT;
         List<CatalogItem> result = new ArrayList<>();
         for (CatalogItem item : items) {
             String key = key(item.type, item.id);
@@ -116,16 +116,15 @@ final class RecommendationTaste {
             scores.put(item, score(item));
             primaryGenres.put(item, primary(item));
         }
-        if (source == CatalogSource.WATCHLY) {
+        if (source == CatalogSource.NUVIO_CATALOGS) {
             double maximum = 0;
             for (double value : scores.values()) maximum = Math.max(maximum, value);
             if (maximum <= 0) return result;
             for (int i = 0; i < result.size(); i++) {
                 CatalogItem item = result.get(i);
-                scores.put(item, blendRank(i, scores.get(item) / maximum, WATCHLY_LOCAL_WEIGHT));
+                scores.put(item, blendRank(i, scores.get(item) / maximum, NUVIO_LOCAL_WEIGHT));
             }
             result.sort(Comparator.comparingDouble((CatalogItem item) -> scores.get(item)).reversed());
-            // Watchly already personalizes its feed; avoid a second genre-diversity reorder.
             return result;
         }
         // Java's stable sort keeps provider order when the learned scores tie.

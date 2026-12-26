@@ -152,7 +152,7 @@ final class SeasonViewing {
                 if (!bucket.equals("future") && watched.contains(video.optString("id"))) season.put("watched", season.getInt("watched") + 1);
             }
             return new JSONObject().put("id", row.optString("_id")).put("type", "series").put("seasons", new JSONArray(seasons.values()))
-                    .put("updated_at", Math.max(StremioProgress.time(row.optString("_mtime")), StremioProgress.time(state.optString("lastWatched"))))
+                    .put("updated_at", Math.max(NuvioProgress.time(row.optString("_mtime")), NuvioProgress.time(state.optString("lastWatched"))))
                     .put("genres", new JSONArray(CatalogItem.strings(row.optJSONArray("genres"), 12)));
         } catch (Exception ignored) { return null; }
     }

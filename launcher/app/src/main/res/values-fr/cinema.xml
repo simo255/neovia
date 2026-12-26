@@ -16,6 +16,6 @@
     <string name="home_weather_precipitation">Précip. %1$d%%</string>
     <string name="home_weather_unavailable">Météo indisponible. Ouvrez l’application Météo pour vérifier sa configuration.</string>
     <string name="home_recommendations_below">↓  Recommandations</string>
-    <string name="cinema_for_you">Pour vous</string>
+    <string name="cinema_for_you">Catalogues Nuvio</string>
     <string name="cinema_library_hint">↓  Toutes les applications</string>
 </resources>

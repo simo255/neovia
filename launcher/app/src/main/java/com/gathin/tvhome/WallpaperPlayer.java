@@ -141,6 +141,13 @@ final class WallpaperPlayer {
         active = false;
     }
 
+    void setVisible(boolean visible) {
+        if (files.isEmpty()) return;
+        int state = visible ? View.VISIBLE : View.INVISIBLE;
+        if (image.getVisibility() != state) image.setVisibility(state);
+        if (caption != null && caption.getVisibility() != state) caption.setVisibility(state);
+    }
+
     boolean available() { return !closed && !files.isEmpty() && current != null; }
     boolean held() { return preferences.getBoolean("held", false); }
     long rotationMinutes() { return interval / 60_000L; }

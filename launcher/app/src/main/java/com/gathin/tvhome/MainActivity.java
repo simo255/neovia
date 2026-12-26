@@ -482,6 +482,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             date.setTextSize(11f);
             date.setPadding(0, (int) (4 * density), 0, 0);
         }
+        TextView weatherView = findViewById(R.id.homeWeather);
         if (appsFirstHome && !refinedHome) {
             TextView clock = findViewById(R.id.clock), date = findViewById(R.id.date);
             clock.setTextSize(64);
@@ -490,9 +491,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             date.setAllCaps(false);
             date.setLetterSpacing(.03f);
             date.setTextColor(HomeAppearance.MUTED);
-            TextView weather = findViewById(R.id.homeWeather);
-            weather.setTextColor(HomeAppearance.MUTED);
-            weather.setPadding(0, Math.round(4 * density), 0, 0);
+            weatherView.setTextColor(HomeAppearance.MUTED);
+            weatherView.setPadding(0, Math.round(4 * density), 0, 0);
         }
         vpnApp = cfg.vpnApp;
         vpnActiveOnly = cfg.vpnActiveOnly;
@@ -586,7 +586,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             if (appsFirstHome) showHomePage(AppsFirstNavigation.Page.RECOMMENDATIONS);
             recommendations.menu();
         });
-        if (cfg.homeWeather) homeWeather = new HomeWeather(this, findViewById(R.id.homeWeather));
+        if (cfg.homeWeather) homeWeather = new HomeWeather(this, weatherView);
         dockApps = preferences.dock();
         fillDockLeavesSlots = !cfg.fillDock;
         Order savedOrder = Order.load(Order.file(this));
@@ -666,7 +666,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 Motion.reduce(s);
             } else if (!focusOvershoot) {
                 // Critically damped: glides straight onto the tile without swinging past it.
-                s.setSpring(new SpringForce().setStiffness(advancedEffects ? 520f : 440f).setDampingRatio(1f));
+                s.setSpring(new SpringForce().setStiffness(refinedHome ? 900f : (advancedEffects ? 520f : 440f)).setDampingRatio(1f));
             } else {
                 s.setSpring(new SpringForce().setStiffness(advancedEffects ? 320f : 260f)
                         .setDampingRatio(advancedEffects ? 0.76f : 0.58f));
@@ -896,7 +896,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (openLauncherSettingsIfAsked(intent)) return;
         if (openInputsIfAsked(intent)) return;
         if (intent == null || !intent.hasCategory(Intent.CATEGORY_HOME)) return;
-        // Stremio may return via a HOME intent instead of revealing the existing task.
+        // Nuvio may return via a HOME intent instead of revealing the existing task.
         // The first return from a title belongs to its recommendation page and anchor.
         if (recommendations.returningFromItem()) return;
         if (appsFirstHome) showHomePage(AppsFirstNavigation.Page.HOME);
@@ -2369,20 +2369,22 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         root.addView(recommendationShade, 1, new FrameLayout.LayoutParams(-1, -1));
         FrameLayout.LayoutParams shelfParams = (FrameLayout.LayoutParams) shelf.getLayoutParams();
         shelfParams.height = ViewGroup.LayoutParams.MATCH_PARENT;
-        // Leave room for the synopsis and ratings without reducing poster size.
-        shelfParams.bottomMargin = Math.round(64 * density);
+        // Bring the catalog navigation closer to the clock while keeping the header clear.
+        shelfParams.topMargin = Math.round(52 * density);
+        // Anchor the poster strip lower with balanced space for the bottom hint.
+        shelfParams.bottomMargin = Math.round(44 * density);
         shelf.setLayoutParams(shelfParams);
         pageButton = new TextView(this);
         pageButton.setText(R.string.home_recommendations_below);
-        pageButton.setTextSize(14);
+        pageButton.setTextSize(12);
         pageButton.setTypeface(getResources().getFont(R.font.outfit));
         pageButton.setGravity(Gravity.CENTER);
         pageButton.setFocusable(true); pageButton.setClickable(true);
         HomeAppearance.control(pageButton, false);
-        pageButton.setPadding(Math.round(24 * density), 0, Math.round(24 * density), 0);
+        pageButton.setPadding(Math.round(20 * density), 0, Math.round(20 * density), 0);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Math.round(42 * density), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        params.bottomMargin = Math.round(10 * density);
+                ViewGroup.LayoutParams.WRAP_CONTENT, Math.round(34 * density), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        params.bottomMargin = Math.round(6 * density);
         root.addView(pageButton, params);
         pageButton.setOnFocusChangeListener((v, focused) -> { if (focused) hideGlass(); });
         pageButton.setOnClickListener(v -> showNextHomePage());
@@ -2492,7 +2494,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         boolean catalog = page == AppsFirstNavigation.Page.RECOMMENDATIONS;
         if (homeWeather != null) homeWeather.visible(!catalog);
         if (catalog) libraryFocusPending = false;
-        recommendationShade.setVisibility(catalog ? View.VISIBLE : View.GONE);
+        recommendationShade.setVisibility(catalog && !refinedHome ? View.VISIBLE : View.GONE);
+        if (wallpaperPlayer != null) wallpaperPlayer.setVisible(!catalog || !refinedHome);
         grid.setVisibility(catalog ? View.INVISIBLE : View.VISIBLE);
         recommendations.showPage(catalog);
         pageButton.setVisibility(page == AppsFirstNavigation.Page.APPS ? View.GONE : View.VISIBLE);

@@ -81,6 +81,8 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         int ambient;
         /** uniform_tiles card fill, top and bottom colour; null until sampled from the icon. */
         int[] backdrop;
+        /** Cached GradientDrawable built from backdrop so bind never reallocates. */
+        Drawable backdropDrawable;
 
         Entry(String label, ComponentName component, Drawable banner, Drawable icon) {
             this(APP, label, component, banner, icon, null, 0);
@@ -461,8 +463,11 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         Holder h = (Holder) holder;
         boolean collapsed = dockCollapsed && position < dockSize;
         ViewGroup.LayoutParams rowParams = h.itemView.getLayoutParams();
-        rowParams.height = collapsed ? 0 : ViewGroup.LayoutParams.WRAP_CONTENT;
-        h.itemView.setLayoutParams(rowParams);
+        int targetHeight = collapsed ? 0 : ViewGroup.LayoutParams.WRAP_CONTENT;
+        if (rowParams.height != targetHeight) {
+            rowParams.height = targetHeight;
+            h.itemView.setLayoutParams(rowParams);
+        }
         h.itemView.setVisibility(collapsed ? View.INVISIBLE : View.VISIBLE);
         if (collapsed) { h.card.setFocusable(false); return; }
         int height = largeHomeIcons && position < dockSize ? homeTileHeightPx(h.normalHeight) : h.normalHeight;
@@ -513,15 +518,21 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         // nothing on every frame; keep it under banners with transparent parts and under icon tiles.
         h.card.setBackground(e.banner != null && e.banner.getOpacity() == PixelFormat.OPAQUE ? null : h.cardBackground);
         if (uniformTiles && e.banner == null) {
-            if (e.backdrop == null) e.backdrop = backdrop(e.icon, ambientColorAt(position));
-            h.card.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, e.backdrop));
+            if (e.backdropDrawable == null) {
+                if (e.backdrop == null) e.backdrop = backdrop(e.icon, ambientColorAt(position));
+                e.backdropDrawable = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, e.backdrop);
+            }
+            h.card.setBackground(e.backdropDrawable);
         }
         if (e.banner != null) {
             boolean fullLogo = largeHomeIcons && position < dockSize;
             h.banner.setScaleType(fullLogo ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP);
             if (fullLogo) {
-                if (e.backdrop == null) e.backdrop = backdrop(e.banner, ambientColorAt(position));
-                h.card.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, e.backdrop));
+                if (e.backdropDrawable == null) {
+                    if (e.backdrop == null) e.backdrop = backdrop(e.banner, ambientColorAt(position));
+                    e.backdropDrawable = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, e.backdrop);
+                }
+                h.card.setBackground(e.backdropDrawable);
             }
             h.banner.setImageDrawable(e.banner);
             h.banner.setVisibility(View.VISIBLE);
@@ -903,6 +914,8 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     }
 
     static final class Holder extends RecyclerView.ViewHolder {
+        private static final DecelerateInterpolator REDUCED_INTERPOLATOR = new DecelerateInterpolator();
+        private static final DecelerateInterpolator FOCUS_DECEL_INTERPOLATOR = new DecelerateInterpolator(1.5f);
         final View card;
         final int normalHeight;
         /** item_app.xml's tile_bg: the dark card behind an icon tile, or behind a banner that has transparent parts. */
@@ -1008,7 +1021,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                             .translationY(focused && advancedEffects ? -4f * density : 0f)
                             .translationZ(focused && advancedEffects ? 8f * density : 0f)
                             .setDuration(focused ? Motion.REDUCED_MS : 60)
-                            .setInterpolator(new DecelerateInterpolator())
+                            .setInterpolator(REDUCED_INTERPOLATOR)
                             .start();
                     name.setAlpha(focused ? 1f : restNameAlpha);
                     // Same place as the full motion's slide ends: the layout's -6dp is only its starting point, and
@@ -1020,7 +1033,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                             .translationY(focused && advancedEffects ? -4f * density : 0f)
                             .translationZ(focused && advancedEffects ? 8f * density : 0f)
                             .setDuration(refined ? (focused ? Motion.FOCUS_MS : 120) : advancedEffects ? (focused ? 220 : 170) : (focused ? 260 : 180))
-                            .setInterpolator(refined || (focused && !overshoot) ? new DecelerateInterpolator(1.5f)
+                            .setInterpolator(refined || (focused && !overshoot) ? FOCUS_DECEL_INTERPOLATOR
                                     : new OvershootInterpolator(focused ? (advancedEffects ? 0.7f : 1.6f) : 0f));
                     // Bitmap banners already have cached display lists. A temporary texture layer can retain
                     // an empty tile when rapid page changes hide the grid while the zoom is being prepared.

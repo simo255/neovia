@@ -19,6 +19,12 @@ final class CatalogEndpoint {
                 && ("images.metahub.space".equals(uri.getHost()) || "live.metahub.space".equals(uri.getHost()));
     }
 
+    static boolean addonHttps(URI uri) {
+        return "https".equals(uri.getScheme()) && uri.getHost() != null
+                && !uri.getHost().isEmpty() && uri.getUserInfo() == null
+                && uri.getRawFragment() == null;
+    }
+
     private static boolean publicHttps(URI uri) {
         return "https".equals(uri.getScheme()) && uri.getPort() == -1 && uri.getUserInfo() == null
                 && uri.getRawQuery() == null && uri.getRawFragment() == null

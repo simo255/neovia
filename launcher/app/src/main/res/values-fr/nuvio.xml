@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nuvio_resume">Reprendre</string>
+    <string name="nuvio_in_progress">En cours</string>
+    <string name="nuvio_upcoming">À venir</string>
+    <string name="nuvio_connect">Connecter Nuvio</string>
+    <string name="nuvio_disconnect">Déconnecter Nuvio</string>
+    <string name="nuvio_disconnect_detail">Supprimer la session Nuvio et les caches locaux (Reprendre, Bibliothèque et extensions) de cet accueil ? Votre compte Nuvio reste inchangé.</string>
+    <string name="nuvio_setup">Nuvio · Connectez votre compte pour voir votre progression, votre bibliothèque et vos catalogues.</string>
+    <string name="nuvio_session_expired">Nuvio · Session expirée. Sélectionnez Connecter Nuvio.</string>
+    <string name="nuvio_resume_empty">Nuvio · Rien à reprendre. Lancez un titre dans Nuvio, puis actualisez ici.</string>
+    <string name="nuvio_upcoming_empty">Nuvio · Aucun prochain épisode daté trouvé pour les séries suivies vérifiées.</string>
+    <string name="nuvio_addons_empty">Nuvio · Aucune extension de catalogue synchronisée. Ajoutez-en une dans Nuvio, puis actualisez.</string>
+    <string name="nuvio_minutes_left">%1$d min restantes</string>
+    <string name="nuvio_next_episode">Épisode suivant</string>
+    <string name="nuvio_new_episode">Nouvel épisode</string>
+    <string name="nuvio_not_released">Cet épisode n’est pas encore sorti.</string>
+    <string name="nuvio_new_code">Nouveau code</string>
+    <string name="nuvio_qr_description">Scannez avec votre téléphone pour connecter Nuvio</string>
+    <string name="nuvio_pair_loading">Préparation de la connexion Nuvio…</string>
+    <string name="nuvio_pair_instructions">Scannez avec votre téléphone et approuvez dans Nuvio.\nOu ouvrez %1$s\nCode : %2$s</string>
+    <string name="nuvio_pair_expired">Code expiré. Sélectionnez Nouveau code pour réessayer.</string>
+    <string name="nuvio_pair_error">Connexion impossible. Vérifiez votre réseau, puis sélectionnez Nouveau code.</string>
+</resources>

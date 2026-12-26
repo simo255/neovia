@@ -7,7 +7,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/** Shared Stremio catalog parsing; list membership and personalized exclusions stay distinct. */
+/** Shared addon catalog parsing; list membership and personalized exclusions stay distinct. */
 final class CatalogItem {
     final String id, type, name, year, poster, description, released, rating, genres, provider;
     final List<String> allGenres, cast, directors;

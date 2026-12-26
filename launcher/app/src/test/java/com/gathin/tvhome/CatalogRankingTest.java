@@ -28,19 +28,19 @@ public class CatalogRankingTest {
     @Test public void repeatedTabVisitsReuseRankingButNewProviderDataReplacesIt() throws Exception {
         CatalogRanking cache = new CatalogRanking();
         List<CatalogItem> first = Arrays.asList(item("tt1", "2026-01-01"));
-        List<CatalogItem> ranked = cache.apply(first, CatalogSource.WATCHLY, today, neutral);
-        assertSame(ranked, cache.apply(first, CatalogSource.WATCHLY, today, neutral));
+        List<CatalogItem> ranked = cache.apply(first, CatalogSource.NUVIO_CATALOGS, today, neutral);
+        assertSame(ranked, cache.apply(first, CatalogSource.NUVIO_CATALOGS, today, neutral));
         List<CatalogItem> next = Arrays.asList(item("tt2", "2026-01-02"));
-        assertEquals("tt2", cache.apply(next, CatalogSource.WATCHLY, today, neutral).get(0).id);
+        assertEquals("tt2", cache.apply(next, CatalogSource.NUVIO_CATALOGS, today, neutral).get(0).id);
     }
     @Test public void feedbackAndResetImmediatelyChangeCachedResults() throws Exception {
         CatalogRanking cache = new CatalogRanking();
         List<CatalogItem> items = Arrays.asList(item("tt1", "2026-01-01"));
-        assertEquals(1, cache.apply(items, CatalogSource.WATCHLY, today, neutral).size());
+        assertEquals(1, cache.apply(items, CatalogSource.NUVIO_CATALOGS, today, neutral).size());
         RecommendationTaste hidden = new RecommendationTaste(new JSONArray(), new JSONArray().put(
                 new JSONObject().put("id", "tt1").put("type", "movie").put("decision", "hide")));
-        assertTrue(cache.apply(items, CatalogSource.WATCHLY, today, hidden).isEmpty());
-        assertEquals(1, cache.apply(items, CatalogSource.WATCHLY, today, neutral).size());
+        assertTrue(cache.apply(items, CatalogSource.NUVIO_CATALOGS, today, hidden).isEmpty());
+        assertEquals(1, cache.apply(items, CatalogSource.NUVIO_CATALOGS, today, neutral).size());
     }
     @Test public void releaseDatesAndYearBoundaryInvalidateCachedResults() throws Exception {
         CatalogRanking cache = new CatalogRanking();
@@ -57,6 +57,6 @@ public class CatalogRankingTest {
         List<CatalogItem> all = cache.apply(items, CatalogSource.RECENT, today, neutral, false);
         assertEquals(2, all.size()); assertSame(all, cache.apply(items, CatalogSource.RECENT, today, neutral, false));
         assertEquals(1, cache.apply(items, CatalogSource.RECENT, today, neutral, true).size());
-        assertEquals(3, cache.apply(items, CatalogSource.WATCHLIST, today, neutral, true).size());
+        assertEquals(3, cache.apply(items, CatalogSource.LIBRARY, today, neutral, true).size());
     }
 }

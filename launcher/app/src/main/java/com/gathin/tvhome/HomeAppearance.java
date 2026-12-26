@@ -23,25 +23,46 @@ final class HomeAppearance {
     }
 
     static void control(TextView view, boolean navigation) {
+        control(view, navigation, ACCENT);
+    }
+
+    static void control(TextView view, boolean navigation, int accent) {
         float d = view.getResources().getDisplayMetrics().density;
         StateListDrawable background = new StateListDrawable();
-        background.addState(new int[]{android.R.attr.state_focused}, surface(6 * d, TEXT, 0, 0));
         if (navigation) {
+            LayerDrawable focusedSelected = new LayerDrawable(new android.graphics.drawable.Drawable[]{
+                    surface(18 * d, 0x33FFFFFF, Math.max(1, Math.round(d)), 0xB8FFFFFF),
+                    surface(d, accent, 0, 0)});
+            focusedSelected.setLayerGravity(1, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            focusedSelected.setLayerHeight(1, Math.round(2.5f * d));
+            focusedSelected.setLayerInset(1, Math.round(14 * d), 0, Math.round(14 * d), Math.round(2 * d));
+            background.addState(new int[]{android.R.attr.state_focused, android.R.attr.state_selected}, focusedSelected);
+            background.addState(new int[]{android.R.attr.state_focused},
+                    surface(18 * d, 0x2EFFFFFF, Math.max(1, Math.round(d)), 0x99FFFFFF));
             LayerDrawable selected = new LayerDrawable(new android.graphics.drawable.Drawable[]{
-                    surface(0, 0, 0, 0), surface(d, ACCENT, 0, 0)});
+                    surface(0, 0, 0, 0), surface(d, accent, 0, 0)});
             selected.setLayerGravity(1, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-            selected.setLayerHeight(1, Math.round(2 * d));
-            selected.setLayerInset(1, Math.round(12 * d), 0, Math.round(12 * d), 0);
+            selected.setLayerHeight(1, Math.round(2.5f * d));
+            selected.setLayerInset(1, Math.round(14 * d), 0, Math.round(14 * d), Math.round(2 * d));
             background.addState(new int[]{android.R.attr.state_selected}, selected);
-        } else background.addState(new int[]{android.R.attr.state_selected}, surface(6 * d, SURFACE, 1, 0xFF46515D));
-        background.addState(new int[]{}, surface(6 * d, 0, 0, 0));
+        } else {
+            background.addState(new int[]{android.R.attr.state_focused},
+                    surface(18 * d, 0x38FFFFFF, Math.max(1, Math.round(1.5f * d)), 0xE6FFFFFF));
+            background.addState(new int[]{android.R.attr.state_selected},
+                    surface(18 * d, 0x24FFFFFF, Math.max(1, Math.round(d)), 0x55FFFFFF));
+        }
+        background.addState(new int[]{}, surface(18 * d, 0, 0, 0));
         view.setBackground(background);
-        ColorStateList colors = new ColorStateList(new int[][]{
-                {android.R.attr.state_focused}, {android.R.attr.state_selected}, {}},
-                new int[]{INK, navigation ? ACCENT : TEXT, MUTED});
+        ColorStateList colors = navigation
+                ? new ColorStateList(new int[][]{
+                        {android.R.attr.state_focused}, {android.R.attr.state_selected}, {}},
+                        new int[]{0xFFFFFFFF, accent, 0xFFB8C2CE})
+                : new ColorStateList(new int[][]{
+                        {android.R.attr.state_focused}, {android.R.attr.state_selected}, {}},
+                        new int[]{0xFFFFFFFF, TEXT, MUTED});
         view.setTextColor(colors); view.setCompoundDrawableTintList(colors);
         view.setSingleLine(true); view.setIncludeFontPadding(false);
-        view.setLetterSpacing(0);
+        view.setLetterSpacing(0.01f);
     }
 
     /** Compact circular header controls; a VPN country label keeps its readable pill. */

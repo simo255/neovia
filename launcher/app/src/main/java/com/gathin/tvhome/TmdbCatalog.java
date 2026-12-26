@@ -32,7 +32,7 @@ final class TmdbCatalog {
         try {
             JSONObject response = get(discover(media, today, language));
             JSONArray entries = response.getJSONArray("results");
-            // Mapping to IMDb is required for the Stremio detail link. Cache those public mappings for a week.
+            // Mapping to IMDb is required for the Nuvio detail link. Cache those public mappings for a week.
             for (int i = 0; i < Math.min(10, entries.length()) && System.currentTimeMillis() < deadline; i++) {
                 JSONObject entry = entries.optJSONObject(i);
                 long id = entry == null ? 0 : entry.optLong("id");

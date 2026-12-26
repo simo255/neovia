@@ -118,15 +118,15 @@ final class DiscoveryTaste {
     boolean learned() { for (Map<String, Double> profile : profiles.values()) if (!profile.isEmpty()) return true; return false; }
     private double localWeight(String type, int source) {
         double usable = evidence.getOrDefault(type, 0.0);
-        double maximum = source == CatalogSource.WATCHLY ? RecommendationTaste.WATCHLY_LOCAL_WEIGHT : .75;
+        double maximum = source == CatalogSource.NUVIO_CATALOGS ? RecommendationTaste.NUVIO_LOCAL_WEIGHT : .75;
         return maximum * usable / (usable + 4);
     }
     List<CatalogItem> apply(List<CatalogItem> items, int source) {
-        if (source == CatalogSource.TV || source == CatalogSource.WATCHLIST || source == CatalogSource.GOOGLE) return new ArrayList<>(items);
+        if (source == CatalogSource.TV || source == CatalogSource.LIBRARY || source == CatalogSource.GOOGLE) return new ArrayList<>(items);
         List<CatalogItem> result = new ArrayList<>(); Set<String> added = new HashSet<>();
         for (CatalogItem item : items) if (!excluded.contains(RecommendationTaste.key(item.type, item.id))
                 && added.add(RecommendationTaste.key(item.type, item.id))) result.add(item);
-        if (source != CatalogSource.WATCHLY && source != CatalogSource.RECENT) return result;
+        if (source != CatalogSource.NUVIO_CATALOGS && source != CatalogSource.RECENT) return result;
         Map<CatalogItem, Double> scores = new HashMap<>(), raw = new HashMap<>();
         Map<String, Double> maxima = new HashMap<>();
         for (CatalogItem item : result) {
@@ -142,7 +142,7 @@ final class DiscoveryTaste {
             scores.put(item, RecommendationTaste.blendRank(i, maximum == 0 ? 0 : scores.get(item) / maximum, local));
         }
         result.sort((a, b) -> Double.compare(scores.get(b), scores.get(a)));
-        return diversify(result, scores, raw, source == CatalogSource.WATCHLY ? .04 : .18);
+        return diversify(result, scores, raw, source == CatalogSource.NUVIO_CATALOGS ? .04 : .18);
     }
     private static Set<String> features(List<String> values) {
         Set<String> result = new HashSet<>();

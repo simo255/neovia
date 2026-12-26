@@ -16,6 +16,6 @@
     <string name="home_weather_precipitation">Precip. %1$d%%</string>
     <string name="home_weather_unavailable">Weather is unavailable. Open the Weather app to check its setup.</string>
     <string name="home_recommendations_below">↓  Recommendations</string>
-    <string name="cinema_for_you">For you</string>
+    <string name="cinema_for_you">Nuvio Catalogs</string>
     <string name="cinema_library_hint">↓  All apps</string>
 </resources>

@@ -14,7 +14,7 @@ public class RecommendationTasteTest {
         RecommendationTaste both = new RecommendationTaste(new JSONArray(), combined);
         RecommendationTaste liked = new RecommendationTaste(new JSONArray(), new JSONArray()
                 .put(new JSONObject(record.toString()).put("decision", RecommendationTaste.MORE)));
-        assertTrue(both.apply(Arrays.asList(item("tt1", "Crime")), CatalogSource.WATCHLY).isEmpty());
+        assertTrue(both.apply(Arrays.asList(item("tt1", "Crime")), CatalogSource.NUVIO_CATALOGS).isEmpty());
         assertEquals(liked.score(item("tt9", "Crime")), both.score(item("tt9", "Crime")), 0);
         RecommendationTaste imported = new RecommendationTaste(new JSONArray()
                 .put(new JSONObject(record.toString()).put("completed", true)), combined);
@@ -30,11 +30,11 @@ public class RecommendationTasteTest {
         List<CatalogItem> input = new java.util.ArrayList<>();
         for (int i = 1; i < 20; i++) input.add(item("tt" + i, "Comedy"));
         CatalogItem match = item("tt20", "Crime"); input.add(match);
-        List<CatalogItem> watchly = taste.apply(input, CatalogSource.WATCHLY);
+        List<CatalogItem> watchly = taste.apply(input, CatalogSource.NUVIO_CATALOGS);
         assertSame(input.get(0), watchly.get(0));
         assertTrue(watchly.indexOf(match) < 19);
         assertSame(match, taste.apply(input, CatalogSource.RECENT).get(0));
-        assertSame(match, taste.apply(Arrays.asList(input.get(0), match), CatalogSource.WATCHLY).get(0));
+        assertSame(match, taste.apply(Arrays.asList(input.get(0), match), CatalogSource.NUVIO_CATALOGS).get(0));
         assertEquals(new java.util.HashSet<>(input), new java.util.HashSet<>(watchly));
         assertSame(match, input.get(19));
     }
@@ -44,12 +44,12 @@ public class RecommendationTasteTest {
         RecommendationTaste taste = new RecommendationTaste(complete, new JSONArray());
         CatalogItem comedy = item("tt3", "Comedy"), crime = item("tt4", "Crime");
         assertTrue(taste.score(crime) > 0); assertEquals(0, taste.score(comedy), 0);
-        assertEquals("tt4", taste.apply(Arrays.asList(comedy, crime), CatalogSource.WATCHLY).get(0).id);
+        assertEquals("tt4", taste.apply(Arrays.asList(comedy, crime), CatalogSource.NUVIO_CATALOGS).get(0).id);
     }
     @Test public void incompleteViewingDoesNotInferADislikeOrChangeOrdering() throws Exception {
         RecommendationTaste taste = new RecommendationTaste(new JSONArray().put(entry("tt1", "Crime").put("completed", false)), new JSONArray());
         List<CatalogItem> input = Arrays.asList(item("tt3", "Comedy"), item("tt4", "Crime"));
-        assertFalse(taste.learned()); assertEquals(input, taste.apply(input, CatalogSource.WATCHLY));
+        assertFalse(taste.learned()); assertEquals(input, taste.apply(input, CatalogSource.NUVIO_CATALOGS));
     }
     @Test public void manualRejectionHidesOnlyTheChosenTitleWithoutPenalizingItsGenre() throws Exception {
         RecommendationTaste taste = new RecommendationTaste(new JSONArray(), new JSONArray().put(entry("tt1", "Crime").put("decision", "hide")));
@@ -63,7 +63,7 @@ public class RecommendationTasteTest {
         List<CatalogItem> input = Arrays.asList(item("tt2", "Comedy"), item("tt4", "Crime"));
         assertEquals(input, taste.apply(input, CatalogSource.GOOGLE)); assertEquals(input, taste.apply(input, CatalogSource.TRENDING));
         List<CatalogItem> watchlist = Arrays.asList(item("tt1", "Crime"), item("tt3", "Comedy"));
-        assertEquals(watchlist, taste.apply(watchlist, CatalogSource.WATCHLIST));
+        assertEquals(watchlist, taste.apply(watchlist, CatalogSource.LIBRARY));
     }
     @Test public void completedSeriesChoiceAddsPositiveAffinityAndCanBeResetWithoutDeletingImportedPositives() throws Exception {
         JSONArray imported = new JSONArray().put(entry("tt1", "Crime").put("completed", true));
@@ -77,7 +77,7 @@ public class RecommendationTasteTest {
     @Test public void importedCompletedTitlesAreExcludedFromPersonalDiscoveryButNotGoogle() throws Exception {
         RecommendationTaste taste = new RecommendationTaste(new JSONArray().put(entry("tt1", "Crime").put("completed", true)), new JSONArray());
         List<CatalogItem> input = Arrays.asList(item("tt1", "Crime"));
-        assertTrue(taste.apply(input, CatalogSource.WATCHLY).isEmpty()); assertEquals(input, taste.apply(input, CatalogSource.GOOGLE));
+        assertTrue(taste.apply(input, CatalogSource.NUVIO_CATALOGS).isEmpty()); assertEquals(input, taste.apply(input, CatalogSource.GOOGLE));
     }
     @Test public void frenchAndEnglishGenresMatchAndRepeatedGenreRunsGetAnotherRelevantOption() throws Exception {
         RecommendationTaste taste = new RecommendationTaste(new JSONArray().put(entry("tt1", "Drama").put("completed", true))

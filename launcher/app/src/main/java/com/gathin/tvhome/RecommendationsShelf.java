@@ -35,19 +35,23 @@ import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
 
-/** Watchly, public discovery and app-published TV channels share one remote-friendly shelf. */
+/** Nuvio Continue, Library, synced addon catalogs, and public discovery share one remote-friendly shelf. */
 final class RecommendationsShelf {
+    private static final long TAB_SWITCH_DEBOUNCE_MS = 120;
     private static final long TAB_FOCUS_REFRESH_MS = 700;
+    private static final android.view.animation.Interpolator FOCUS_INTERPOLATOR = new android.view.animation.DecelerateInterpolator(1.5f);
     private final Runnable focusRefresh = () -> refresh(AccountRefresh.Trigger.FOREGROUND, false);
+    private Runnable pendingTabSwitch;
+    private int selectedPreviewPos = -1;
     private static final int TV = CatalogSource.TV;
     private final Activity activity;
     private final FrameLayout host;
     private final RecommendationRepository repository;
     private final TvCatalog tv;
-    private final StremioResume stremio;
+    private final NuvioResume nuvio;
     private final RatingService ratings;
-    private Runnable ratingRequest;
-    private final Map<String, StremioProgress.Item> resumeItems = new HashMap<>();
+    private Runnable ratingRequest, artworkRequest;
+    private final Map<String, NuvioProgress.Item> resumeItems = new HashMap<>();
     private final Map<String, TvProgram> tvPrograms = new HashMap<>();
     private final Runnable focusDock, focusTop;
     private final TextView status, movieTab, showTab, refreshTab, accountTab;
@@ -61,6 +65,8 @@ final class RecommendationsShelf {
     private final LinearLayout emptyPanel;
     private final TextView emptyMessage;
     private final CinemaPreview preview;
+    private ImageView heroArtwork;
+    private CinemaBackdrop cinemaBackdrop;
     private int lastFocusedCard;
     private String lastFocusedKey = "";
     private boolean returningFromItem;
@@ -70,10 +76,10 @@ final class RecommendationsShelf {
     private int source, pendingFocus = -1;
     private String syncStatus = "";
     private boolean catalogReady;
-    private boolean catalogEmpty, tvResume, stremioUpcoming, tvEnabled;
+    private boolean catalogEmpty, tvResume, nuvioUpcoming, tvEnabled;
     private String tvChannel;
     private List<CatalogItem> movies = new ArrayList<>(), shows = new ArrayList<>();
-    private final int[] sourceNames = {R.string.reco_for_you, R.string.reco_watchlist, R.string.reco_trending, R.string.reco_tv, 0, R.string.reco_recent, R.string.stremio_resume};
+    private final int[] sourceNames = {R.string.reco_for_you, R.string.reco_watchlist, R.string.reco_trending, R.string.reco_tv, 0, R.string.reco_recent, R.string.nuvio_resume};
 
     RecommendationsShelf(Activity activity, FrameLayout host, Runnable focusDock, Runnable focusTop, boolean refined, boolean animations, boolean reducedMotion) {
         this.activity = activity; this.host = host; this.focusDock = focusDock; this.focusTop = focusTop;
@@ -87,30 +93,37 @@ final class RecommendationsShelf {
         repository = new RecommendationRepository(activity);
         repository.posterTarget(dp(136), dp(204));
         tv = new TvCatalog(activity);
-        stremio = new StremioResume(activity);
+        nuvio = new NuvioResume(activity);
         ratings = new RatingService(activity);
         if (repository.enhanced()) {
             sourceNames[CatalogSource.RECENT] = R.string.reco_discover;
-            stremio.observeViewing(repository::observe);
         }
+        nuvio.observeViewing(repository::observe);
+        nuvio.observeAddons(repository::setNuvioAddons);
         enabled = activity.getSharedPreferences("recommendations", 0).getBoolean("enabled", true);
         showSeries = activity.getSharedPreferences("recommendations", 0).getBoolean("series", false);
         tvResume = activity.getSharedPreferences("recommendations", 0).getBoolean("tv_resume", false);
         tvEnabled = activity.getSharedPreferences("recommendations", 0).getBoolean("tv_enabled", false);
-        stremioUpcoming = activity.getSharedPreferences("recommendations", 0).getBoolean("stremio_upcoming", false);
+        nuvioUpcoming = activity.getSharedPreferences("recommendations", 0).getBoolean("nuvio_upcoming", false);
         tvChannel = activity.getSharedPreferences("recommendations", 0).getString("tv_channel", "");
-        source = CatalogSource.restore(activity.getSharedPreferences("recommendations", 0).getInt("source", 0));
-        if (source == TV && !tvEnabled) source = CatalogSource.WATCHLY;
+        source = CatalogSource.restore(activity.getSharedPreferences("recommendations", 0).getInt("source", CatalogSource.CONTINUE));
+        if (source == TV && !tvEnabled) source = CatalogSource.CONTINUE;
         LinearLayout panel = new LinearLayout(activity); panel.setOrientation(LinearLayout.VERTICAL);
         host.addView(panel, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout header = new LinearLayout(activity); header.setGravity(Gravity.CENTER_VERTICAL);
-        int[] sourceIds = {R.id.recommendation_for_you, R.id.recommendation_watchlist, R.id.recommendation_trending, R.id.recommendation_tv, 0, R.id.recommendation_recent, R.id.recommendation_stremio};
+        int[] sourceIds = {R.id.recommendation_for_you, R.id.recommendation_watchlist, R.id.recommendation_trending, R.id.recommendation_tv, 0, R.id.recommendation_recent, R.id.recommendation_nuvio};
         for (int i : CatalogSource.displayOrder()) {
             final int index = i;
             sources[i] = button(sourceNames[i]); sources[i].setId(sourceIds[i]);
             if (refined) {
-                HomeAppearance.control(sources[i], true); sources[i].setTextSize(15);
-                if (i == CatalogSource.WATCHLY) sources[i].setText(R.string.cinema_for_you);
+                HomeAppearance.control(sources[i], true, 0xFFF0C674);
+                sources[i].setTextSize(14);
+                sources[i].setPadding(dp(12), 0, dp(12), 0);
+                LinearLayout.LayoutParams tabParams = (LinearLayout.LayoutParams) sources[i].getLayoutParams();
+                tabParams.height = dp(34);
+                tabParams.rightMargin = dp(2);
+                sources[i].setLayoutParams(tabParams);
+                if (i == CatalogSource.NUVIO_CATALOGS) sources[i].setText(R.string.cinema_for_you);
             }
             if (i == TV && !tvEnabled) sources[i].setVisibility(View.GONE);
             sources[i].setOnClickListener(v -> source(index, true));
@@ -123,18 +136,49 @@ final class RecommendationsShelf {
         movieTab.setId(R.id.recommendation_movies); showTab.setId(R.id.recommendation_shows);
         movieTab.setOnClickListener(v -> { if (source == TV) channelMenu(); else category(false); });
         showTab.setOnClickListener(v -> category(true));
-        filters.addView(movieTab); filters.addView(showTab);
+        LinearLayout categorySwitch = refined ? new LinearLayout(activity) : null;
+        if (refined) {
+            // Sleek segmented toggle docked on the right side of the navigation row.
+            categorySwitch.setGravity(Gravity.CENTER_VERTICAL);
+            categorySwitch.setPadding(dp(3), dp(3), dp(3), dp(3));
+            categorySwitch.setBackground(HomeAppearance.surface(dp(18), 0x4D0D1219, dp(1), 0x2EFFFFFF));
+            for (TextView choice : new TextView[]{movieTab, showTab}) {
+                choice.setTextSize(13);
+                LinearLayout.LayoutParams choiceParams = new LinearLayout.LayoutParams(-2, dp(28));
+                choiceParams.rightMargin = choice == movieTab ? dp(2) : 0;
+                choice.setLayoutParams(choiceParams);
+                choice.setPadding(dp(14), 0, dp(14), 0);
+                choice.setBackground(categoryBackground());
+                choice.setOnFocusChangeListener((view, focused) -> {
+                    choice.setTextColor(categoryColor(choice, focused));
+                    view.animate().cancel();
+                    float scale = focused && animations && !reducedMotion ? 1.03f : 1f;
+                    if (animations && !reducedMotion) view.animate().scaleX(scale).scaleY(scale).setDuration(110).start();
+                    else { view.setScaleX(1f); view.setScaleY(1f); }
+                });
+                categorySwitch.addView(choice);
+            }
+            LinearLayout.LayoutParams switchParams = new LinearLayout.LayoutParams(-2, -2);
+            switchParams.rightMargin = dp(4);
+            header.addView(categorySwitch, switchParams);
+        } else { filters.addView(movieTab); filters.addView(showTab); }
         refreshTab = button(R.string.reco_refresh); refreshTab.setId(R.id.recommendation_refresh);
         refreshTab.setOnClickListener(v -> refresh(AccountRefresh.Trigger.FORCE, true)); filters.addView(refreshTab);
-        accountTab = button(R.string.stremio_connect); accountTab.setId(R.id.stremio_account);
-        accountTab.setOnClickListener(v -> stremio.connect());
+        accountTab = button(R.string.nuvio_connect); accountTab.setId(R.id.nuvio_account);
+        accountTab.setOnClickListener(v -> nuvio.connect());
         if (!refined) filters.addView(accountTab);
         if (refined) refreshTab.setVisibility(View.GONE);
-        HorizontalScrollView headerScroll = new HorizontalScrollView(activity);
-        headerScroll.setFillViewport(true); headerScroll.setHorizontalScrollBarEnabled(false);
-        headerScroll.setFocusable(false);
-        headerScroll.addView(header, new ViewGroup.LayoutParams(-2, -2));
-        panel.addView(headerScroll, new LinearLayout.LayoutParams(-1, -2));
+        if (refined) {
+            LinearLayout.LayoutParams headerParams = new LinearLayout.LayoutParams(-1, -2);
+            headerParams.bottomMargin = dp(4);
+            panel.addView(header, headerParams);
+        } else {
+            HorizontalScrollView headerScroll = new HorizontalScrollView(activity);
+            headerScroll.setFillViewport(true); headerScroll.setHorizontalScrollBarEnabled(false);
+            headerScroll.setFocusable(false);
+            headerScroll.addView(header, new ViewGroup.LayoutParams(-2, -2));
+            panel.addView(headerScroll, new LinearLayout.LayoutParams(-1, -2));
+        }
         status = text("", refined ? 14 : 11, refined ? HomeAppearance.MUTED : 0xFFA6ADB8); status.setId(R.id.recommendation_status);
         if (refined) {
             status.setSingleLine(true); status.setEllipsize(TextUtils.TruncateAt.END);
@@ -144,9 +188,11 @@ final class RecommendationsShelf {
         if (refined) status.setVisibility(View.GONE);
         list = new RecyclerView(activity); list.setId(R.id.recommendation_list);
         list.setLayoutManager(new LinearLayoutManager(activity, RecyclerView.HORIZONTAL, false));
+        list.setHasFixedSize(true);
+        list.setItemViewCacheSize(4);
         // A full strip exceeds RecyclerView's default pool of five cards. Keep enough
         // holders to switch catalogs without recreating the remaining visible cards.
-        list.getRecycledViewPool().setMaxRecycledViews(0, 16);
+        list.getRecycledViewPool().setMaxRecycledViews(0, 12);
         list.setItemAnimator(null); list.setClipToPadding(false); list.setClipChildren(false);
         list.setPadding(dp(4), dp(6), dp(8), dp(5)); list.setAdapter(adapter);
         list.addOnChildAttachStateChangeListener(new RecyclerView.OnChildAttachStateChangeListener() {
@@ -160,8 +206,31 @@ final class RecommendationsShelf {
         if (preview != null) preview.motion(animations, reducedMotion);
         if (refined) {
             LinearLayout cinema = new LinearLayout(activity); cinema.setOrientation(LinearLayout.VERTICAL);
-            cinema.addView(preview, new LinearLayout.LayoutParams(-1, 0, 1));
-            cinema.addView(list, new LinearLayout.LayoutParams(-1, dp(182)));
+            FrameLayout hero = new FrameLayout(activity);
+            heroArtwork = new ImageView(activity);
+            heroArtwork.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            heroArtwork.setAlpha(0.60f);
+            FrameLayout.LayoutParams artworkParams = new FrameLayout.LayoutParams(1, -1, Gravity.END);
+            hero.addView(heroArtwork, artworkParams);
+            View shade = new View(activity);
+            shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                    new int[]{0xD9090C10, 0xBB090C10, 0x22090C10}));
+            hero.addView(shade, new FrameLayout.LayoutParams(-1, -1));
+            FrameLayout.LayoutParams previewParams = new FrameLayout.LayoutParams(1, -1, Gravity.START);
+            hero.addView(preview, previewParams);
+            hero.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                int width = r - l;
+                FrameLayout.LayoutParams text = (FrameLayout.LayoutParams) preview.getLayoutParams();
+                int textWidth = Math.max(1, width * 66 / 100);
+                if (heroArtwork.getParent() == hero) {
+                    FrameLayout.LayoutParams art = (FrameLayout.LayoutParams) heroArtwork.getLayoutParams();
+                    int artWidth = Math.max(1, width * 45 / 100);
+                    if (art.width != artWidth) { art.width = artWidth; heroArtwork.setLayoutParams(art); }
+                }
+                if (text.width != textWidth) { text.width = textWidth; preview.setLayoutParams(text); }
+            });
+            cinema.addView(hero, new LinearLayout.LayoutParams(-1, 0, 1));
+            cinema.addView(list, new LinearLayout.LayoutParams(-1, dp(200)));
             content.addView(cinema, new FrameLayout.LayoutParams(-1, -1));
         } else content.addView(list, new FrameLayout.LayoutParams(-1, -1));
         emptyPanel = new LinearLayout(activity); emptyPanel.setOrientation(LinearLayout.VERTICAL);
@@ -179,20 +248,44 @@ final class RecommendationsShelf {
         panel.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
         repository.listen(changedSource -> { if (changedSource == source) render(); });
         tv.listen(() -> { if (source == TV) render(); });
-        stremio.listen(() -> {
-            if (source == CatalogSource.STREMIO) { paintTabs(); render(); }
-            else if (repository.enhanced() && CatalogSource.networkFeed(source)) render();
+        nuvio.listen(() -> {
+            if (source == CatalogSource.CONTINUE || source == CatalogSource.LIBRARY || source == CatalogSource.NUVIO_CATALOGS) {
+                paintTabs();
+                render();
+            } else if (CatalogSource.networkFeed(source)) {
+                render();
+            }
         });
         if (refined) {
             for (int index : CatalogSource.displayOrder()) activateOnFocus(sources[index], () -> {
                 if (source == index) return;
-                source(index, false);
-                // Wait for the user to settle on a tab before starting a network read.
-                host.removeCallbacks(focusRefresh);
-                host.postDelayed(focusRefresh, TAB_FOCUS_REFRESH_MS);
+                if (pendingTabSwitch != null) host.removeCallbacks(pendingTabSwitch);
+                pendingTabSwitch = () -> {
+                    pendingTabSwitch = null;
+                    if (source == index) return;
+                    source(index, false);
+                    // Wait for the user to settle on a tab before starting a network read.
+                    host.removeCallbacks(focusRefresh);
+                    host.postDelayed(focusRefresh, TAB_FOCUS_REFRESH_MS);
+                };
+                host.postDelayed(pendingTabSwitch, TAB_SWITCH_DEBOUNCE_MS);
             });
         }
         source(source, false);
+    }
+    private int categoryColor(TextView choice, boolean focused) {
+        return choice.isSelected() ? 0xFF0B0E13 : focused ? 0xFFFFFFFF : 0xFFB0BAC8;
+    }
+    private StateListDrawable categoryBackground() {
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_focused, android.R.attr.state_selected},
+                HomeAppearance.surface(dp(14), 0xFFFFFFFF, dp(1.5f), 0xFFF0C674));
+        states.addState(new int[]{android.R.attr.state_focused},
+                HomeAppearance.surface(dp(14), 0x38FFFFFF, dp(1.5f), 0xCCFFFFFF));
+        states.addState(new int[]{android.R.attr.state_selected},
+                HomeAppearance.surface(dp(14), 0xE6F4F1EA, 0, 0));
+        states.addState(new int[]{}, HomeAppearance.surface(dp(14), 0, 0, 0));
+        return states;
     }
     private void activateOnFocus(TextView tab, Runnable activate) {
         tab.setOnFocusChangeListener((v, focused) -> { if (focused) activate.run(); });
@@ -237,9 +330,8 @@ final class RecommendationsShelf {
             if (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT) {
                 int step = key == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1;
                 for (int next = index + step; next >= 0 && next < controls.size(); next += step)
-                    if (controls.get(next).getVisibility() == View.VISIBLE) {
-                        if (!refined || controls.get(next) != accountTab) controls.get(next).requestFocus();
-                        break;
+                    if (controls.get(next).isShown() && (!refined || controls.get(next) != accountTab)) {
+                        controls.get(next).requestFocus(); return true;
                     }
                 return true;
             }
@@ -248,8 +340,9 @@ final class RecommendationsShelf {
         return view;
     }
     private void source(int selected, boolean refresh) {
-        if (source == CatalogSource.STREMIO && selected != source) stremio.pause();
-        source = selected; pendingFocus = -1; lastFocusedCard = 0; lastFocusedKey = "";
+        if (pendingTabSwitch != null) { host.removeCallbacks(pendingTabSwitch); pendingTabSwitch = null; }
+        if (source == CatalogSource.CONTINUE && selected != source) nuvio.pause();
+        source = selected; pendingFocus = -1; lastFocusedCard = 0; lastFocusedKey = ""; selectedPreviewPos = -1;
         activity.getSharedPreferences("recommendations", 0).edit().putInt("source", source).apply();
         for (int i : CatalogSource.displayOrder()) {
             if (refined) sources[i].setSelected(i == source);
@@ -263,9 +356,9 @@ final class RecommendationsShelf {
         if (source == TV) {
             tvResume = series;
             activity.getSharedPreferences("recommendations", 0).edit().putBoolean("tv_resume", series).apply();
-        } else if (source == CatalogSource.STREMIO) {
-            stremioUpcoming = series;
-            activity.getSharedPreferences("recommendations", 0).edit().putBoolean("stremio_upcoming", series).apply();
+        } else if (source == CatalogSource.CONTINUE) {
+            nuvioUpcoming = series;
+            activity.getSharedPreferences("recommendations", 0).edit().putBoolean("nuvio_upcoming", series).apply();
         } else {
             showSeries = series;
             activity.getSharedPreferences("recommendations", 0).edit().putBoolean("series", series).apply();
@@ -273,15 +366,21 @@ final class RecommendationsShelf {
         paintTabs();
         render(); list.scrollToPosition(0);
     }
-    private boolean secondary() { return source == TV ? tvResume : source == CatalogSource.STREMIO ? stremioUpcoming : showSeries; }
+    private boolean secondary() { return source == TV ? tvResume : source == CatalogSource.CONTINUE ? nuvioUpcoming : showSeries; }
+    private boolean nuvioAccountSource() {
+        return source == CatalogSource.CONTINUE || source == CatalogSource.LIBRARY || source == CatalogSource.NUVIO_CATALOGS;
+    }
     private void paintTabs() {
-        movieTab.setText(source == TV ? R.string.reco_tv_channels : source == CatalogSource.STREMIO ? R.string.stremio_in_progress : R.string.reco_movies);
-        showTab.setText(source == TV ? R.string.reco_tv_resume : source == CatalogSource.STREMIO ? R.string.stremio_upcoming : R.string.reco_shows);
-        accountTab.setVisibility(source == CatalogSource.STREMIO && (!refined || !stremio.connected()) ? View.VISIBLE : View.GONE);
-        accountTab.setText(stremio.connected() ? R.string.stremio_disconnect : R.string.stremio_connect);
+        movieTab.setText(source == TV ? R.string.reco_tv_channels : source == CatalogSource.CONTINUE ? R.string.nuvio_in_progress : R.string.reco_movies);
+        showTab.setText(source == TV ? R.string.reco_tv_resume : source == CatalogSource.CONTINUE ? R.string.nuvio_upcoming : R.string.reco_shows);
+        accountTab.setVisibility(nuvioAccountSource() && (!refined || !nuvio.connected()) ? View.VISIBLE : View.GONE);
+        accountTab.setText(nuvio.connected() ? R.string.nuvio_disconnect : R.string.nuvio_connect);
         refreshTab.setText(R.string.reco_refresh);
-        if (refined) { movieTab.setSelected(!secondary()); showTab.setSelected(secondary()); }
-        else {
+        if (refined) {
+            movieTab.setSelected(!secondary()); showTab.setSelected(secondary());
+            movieTab.setTextColor(categoryColor(movieTab, movieTab.hasFocus()));
+            showTab.setTextColor(categoryColor(showTab, showTab.hasFocus()));
+        } else {
             movieTab.setTextColor(buttonColors(secondary() ? 0xFFA6ADB8 : 0xFF9CB7FF));
             showTab.setTextColor(buttonColors(secondary() ? 0xFF9CB7FF : 0xFFA6ADB8));
         }
@@ -289,13 +388,20 @@ final class RecommendationsShelf {
     private void refresh(AccountRefresh.Trigger trigger, boolean interactive) {
         repository.retryFeedbackSync();
         boolean force = trigger == AccountRefresh.Trigger.FORCE;
-        if (source == CatalogSource.STREMIO) {
-            if (interactive && !stremio.connected() && !stremio.sessionPending) stremio.connect(); else stremio.refresh(trigger);
+        if (source == CatalogSource.CONTINUE || source == CatalogSource.LIBRARY) {
+            if (interactive && !nuvio.connected() && !nuvio.sessionPending) nuvio.connect(); else nuvio.refresh(trigger);
+            return;
+        }
+        if (source == CatalogSource.NUVIO_CATALOGS) {
+            if (interactive && !nuvio.connected() && !nuvio.sessionPending) { nuvio.connect(); return; }
+            nuvio.refresh(trigger);
+            repository.refresh(source, force);
             return;
         }
         if (source != TV) {
-            if (repository.enhanced()) stremio.refresh(trigger);
-            repository.refresh(source, force); return;
+            nuvio.refresh(trigger);
+            repository.refresh(source, force);
+            return;
         }
         if (!tv.permitted() && interactive) activity.requestPermissions(new String[]{TvCatalog.PERMISSION}, TvCatalog.REQUEST_PERMISSION);
         tv.refresh(force);
@@ -317,21 +423,51 @@ final class RecommendationsShelf {
                 }).setNegativeButton(R.string.done, null).show();
     }
     private void render() {
-        if (source == CatalogSource.STREMIO) { renderStremio(); return; }
+        if (source == CatalogSource.CONTINUE) { renderNuvioContinue(); return; }
+        if (source == CatalogSource.LIBRARY) { renderNuvioLibrary(); return; }
         if (source == TV) { renderTv(); return; }
         RecommendationRepository.Feed feed = repository.feed(source);
         movies = feed.movies;
         shows = feed.shows;
-        String provider = activity.getString(source == CatalogSource.RECENT ? (RecommendationRepository.hasTmdb(feed) ? R.string.reco_provider_recent_tmdb : R.string.reco_provider_recent) : source == 0 ? R.string.reco_provider_for_you
-                : source == 1 ? R.string.reco_provider_watchlist : R.string.reco_provider_trending);
-        if (repository.learned() && (source == CatalogSource.WATCHLY || source == CatalogSource.RECENT)) provider += " · " + activity.getString(R.string.reco_taste_label);
-        if (!CatalogSource.publicFeed(source) && !repository.configured()) syncStatus = activity.getString(R.string.reco_setup);
-        else if (feed.loading) syncStatus = activity.getString(R.string.reco_feed_loading, provider);
-        else if (feed.error != 0) syncStatus = activity.getString(feed.syncedAt > 0 ? R.string.reco_feed_cached : R.string.reco_feed_error, provider);
-        else if (feed.syncedAt > 0) syncStatus = activity.getString(R.string.reco_feed_synced, provider,
-                DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(feed.syncedAt)));
-        else syncStatus = provider;
+        String provider = activity.getString(source == CatalogSource.RECENT
+                ? (RecommendationRepository.hasTmdb(feed) ? R.string.reco_provider_recent_tmdb : R.string.reco_provider_recent)
+                : source == CatalogSource.NUVIO_CATALOGS ? R.string.reco_provider_for_you
+                : source == CatalogSource.LIBRARY ? R.string.reco_provider_watchlist : R.string.reco_provider_trending);
+        if (repository.learned() && (source == CatalogSource.NUVIO_CATALOGS || source == CatalogSource.RECENT)) provider += " · " + activity.getString(R.string.reco_taste_label);
+        if (source == CatalogSource.NUVIO_CATALOGS && !nuvio.connected()) {
+            syncStatus = activity.getString(nuvio.expired ? R.string.nuvio_session_expired : R.string.nuvio_setup);
+        } else if (source == CatalogSource.NUVIO_CATALOGS && !repository.hasNuvioAddons()) {
+            syncStatus = nuvio.loading ? activity.getString(R.string.reco_feed_loading, provider)
+                    : activity.getString(R.string.nuvio_addons_empty);
+        } else if (!CatalogSource.publicFeed(source) && !repository.configured()) {
+            syncStatus = activity.getString(R.string.reco_setup);
+        } else if (feed.loading) {
+            syncStatus = activity.getString(R.string.reco_feed_loading, provider);
+        } else if (feed.error != 0) {
+            syncStatus = activity.getString(feed.syncedAt > 0 ? R.string.reco_feed_cached : R.string.reco_feed_error, provider);
+        } else if (feed.syncedAt > 0) {
+            syncStatus = activity.getString(R.string.reco_feed_synced, provider,
+                    DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(feed.syncedAt)));
+        } else {
+            syncStatus = provider;
+        }
         catalogReady = feed.syncedAt > 0 && feed.error == 0 && !feed.loading;
+        catalogEmpty = (showSeries ? shows : movies).isEmpty();
+        if (!list.hasFocus()) updateStatus();
+        adapter.replace(showSeries ? shows : movies); updateVisibility();
+    }
+    private void renderNuvioLibrary() {
+        movies = nuvio.library(false);
+        shows = nuvio.library(true);
+        String provider = activity.getString(R.string.reco_provider_watchlist);
+        if (nuvio.sessionPending) syncStatus = activity.getString(R.string.reco_feed_loading, "Nuvio");
+        else if (!nuvio.connected()) syncStatus = activity.getString(nuvio.expired ? R.string.nuvio_session_expired : R.string.nuvio_setup);
+        else if (nuvio.loading) syncStatus = activity.getString(R.string.reco_feed_loading, provider);
+        else if (nuvio.failed) syncStatus = activity.getString(nuvio.librarySyncedAt > 0 ? R.string.reco_feed_cached : R.string.reco_feed_error, provider);
+        else if (nuvio.librarySyncedAt > 0) syncStatus = activity.getString(R.string.reco_feed_synced, provider,
+                DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(nuvio.librarySyncedAt)));
+        else syncStatus = provider;
+        catalogReady = nuvio.connected() && nuvio.librarySyncedAt > 0 && !nuvio.loading && !nuvio.failed;
         catalogEmpty = (showSeries ? shows : movies).isEmpty();
         if (!list.hasFocus()) updateStatus();
         adapter.replace(showSeries ? shows : movies); updateVisibility();
@@ -340,8 +476,8 @@ final class RecommendationsShelf {
         List<CatalogItem> cards = new ArrayList<>(); tvPrograms.clear();
         for (TvProgram item : tv.items(tvResume, tvChannel)) {
             String detail = item.app + (item.channel.isEmpty() ? "" : " \u00B7 " + item.channel);
-            if (tvResume && item.nextType == TvProgram.NEXT) detail += " · " + activity.getString(R.string.stremio_next_episode);
-            else if (tvResume && item.nextType == TvProgram.NEW) detail += " · " + activity.getString(R.string.stremio_new_episode);
+            if (tvResume && item.nextType == TvProgram.NEXT) detail += " · " + activity.getString(R.string.nuvio_next_episode);
+            else if (tvResume && item.nextType == TvProgram.NEW) detail += " · " + activity.getString(R.string.nuvio_new_episode);
             else if (tvResume && item.percent() >= 0) detail += " · " + item.percent() + "%";
             try {
                 cards.add(new CatalogItem(new JSONObject().put("id", item.key).put("type", "tv").put("name", item.name)
@@ -358,38 +494,40 @@ final class RecommendationsShelf {
         if (!list.hasFocus()) updateStatus();
         adapter.replace(cards); updateVisibility();
     }
-    private void renderStremio() {
+    private void renderNuvioContinue() {
         List<CatalogItem> cards = new ArrayList<>(); resumeItems.clear();
-        for (StremioProgress.Item item : stremio.items(stremioUpcoming)) {
+        for (NuvioProgress.Item item : nuvio.items(nuvioUpcoming)) {
             try {
-                String detail = item.episode();
-                if (item.kind == StremioProgress.UPCOMING) detail += " · " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(new Date(item.release));
-                else if (item.kind == StremioProgress.NEXT || item.kind == StremioProgress.NEW)
-                    detail += " · " + activity.getString(item.kind == StremioProgress.NEW ? R.string.stremio_new_episode : R.string.stremio_next_episode);
-                else if (item.minutesLeft() > 0) detail += " · " + activity.getString(R.string.stremio_minutes_left, item.minutesLeft());
+                String detail = item.episodeLabel();
+                if (item.kind == NuvioProgress.UPCOMING) detail += " · " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(new Date(item.release));
+                else if (item.kind == NuvioProgress.NEXT || item.kind == NuvioProgress.NEW)
+                    detail += " · " + activity.getString(item.kind == NuvioProgress.NEW ? R.string.nuvio_new_episode : R.string.nuvio_next_episode);
+                else if (item.minutesLeft() > 0) detail += " · " + activity.getString(R.string.nuvio_minutes_left, item.minutesLeft());
                 if (detail.startsWith(" · ")) detail = detail.substring(3);
                 CatalogItem card = new CatalogItem(new JSONObject().put("id", item.id).put("type", item.type)
                         .put("name", item.name).put("poster", item.poster).put("year", detail));
                 cards.add(card); resumeItems.put(item.key(), item);
             } catch (Exception ignored) { }
         }
-        if (stremio.sessionPending) syncStatus = activity.getString(R.string.reco_feed_loading, "Stremio");
-        else if (!stremio.connected()) syncStatus = activity.getString(stremio.expired ? R.string.stremio_session_expired : R.string.stremio_setup);
-        else if (stremio.loading) syncStatus = activity.getString(R.string.reco_feed_loading, "Stremio");
-        else if (stremio.failed) syncStatus = activity.getString(stremio.syncedAt > 0 ? R.string.reco_feed_cached : R.string.reco_feed_error, "Stremio");
-        else if (stremio.syncedAt > 0) syncStatus = activity.getString(R.string.reco_feed_synced, "Stremio",
-                DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(stremio.syncedAt)));
-        else syncStatus = "Stremio";
-        catalogReady = stremio.connected() && stremio.syncedAt > 0 && !stremio.loading && !stremio.failed;
+        if (nuvio.sessionPending) syncStatus = activity.getString(R.string.reco_feed_loading, "Nuvio");
+        else if (!nuvio.connected()) syncStatus = activity.getString(nuvio.expired ? R.string.nuvio_session_expired : R.string.nuvio_setup);
+        else if (nuvio.loading) syncStatus = activity.getString(R.string.reco_feed_loading, "Nuvio");
+        else if (nuvio.failed) syncStatus = activity.getString(nuvio.syncedAt > 0 ? R.string.reco_feed_cached : R.string.reco_feed_error, "Nuvio");
+        else if (nuvio.syncedAt > 0) syncStatus = activity.getString(R.string.reco_feed_synced, "Nuvio",
+                DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(nuvio.syncedAt)));
+        else syncStatus = "Nuvio";
+        catalogReady = nuvio.connected() && nuvio.syncedAt > 0 && !nuvio.loading && !nuvio.failed;
         catalogEmpty = cards.isEmpty();
         if (!list.hasFocus()) updateStatus(); adapter.replace(cards); updateVisibility();
     }
     private void updateStatus() {
-        status.setText(catalogReady && catalogEmpty
-                ? activity.getString(source == CatalogSource.STREMIO ? (stremioUpcoming ? R.string.stremio_upcoming_empty : R.string.stremio_resume_empty)
+        CharSequence message = catalogReady && catalogEmpty
+                ? activity.getString(source == CatalogSource.CONTINUE ? (nuvioUpcoming ? R.string.nuvio_upcoming_empty : R.string.nuvio_resume_empty)
                     : source == TV ? R.string.reco_tv_empty
-                    : source == 1 ? R.string.reco_watchlist_empty : R.string.reco_empty) : syncStatus);
-        emptyMessage.setText(status.getText());
+                    : source == CatalogSource.LIBRARY ? R.string.reco_watchlist_empty
+                    : source == CatalogSource.NUVIO_CATALOGS ? R.string.nuvio_addons_empty : R.string.reco_empty) : syncStatus;
+        if (!message.equals(status.getText())) status.setText(message);
+        if (!message.equals(emptyMessage.getText())) emptyMessage.setText(message);
         emptyPanel.setVisibility(refined && catalogEmpty ? View.VISIBLE : View.GONE);
     }
     private boolean separatePage, pageVisible;
@@ -397,21 +535,35 @@ final class RecommendationsShelf {
         separatePage = true;
         if (refined) {
             ViewGroup.LayoutParams params = list.getLayoutParams();
-            params.height = dp(220);
+            params.height = dp(244);
             list.setLayoutParams(params);
-            repository.posterTarget(dp(160), dp(240));
+            list.setPadding(dp(4), dp(10), dp(12), dp(8));
+            repository.posterTarget(dp(170), dp(255));
         }
         if (preview != null) preview.wallpaperContrast();
+        if (refined && heroArtwork != null) {
+            ((ViewGroup) heroArtwork.getParent()).removeView(heroArtwork);
+            cinemaBackdrop = new CinemaBackdrop(activity, heroArtwork);
+            cinemaBackdrop.setVisibility(View.GONE);
+            FrameLayout root = activity.findViewById(R.id.root);
+            root.addView(cinemaBackdrop, 1, new FrameLayout.LayoutParams(-1, -1));
+            // The full-screen backdrop replaces the local rectangular shade.
+            if (preview != null && preview.getParent() instanceof FrameLayout) {
+                FrameLayout hero = (FrameLayout) preview.getParent();
+                if (hero.getChildCount() > 1) hero.removeViewAt(0);
+            }
+        }
         updateVisibility();
     }
     void showPage(boolean shown) {
         if (!shown) pendingFocus = -1;
         pageVisible = shown;
+        if (cinemaBackdrop != null) cinemaBackdrop.setVisibility(shown ? View.VISIBLE : View.GONE);
         updateVisibility();
         if (shown) refresh(AccountRefresh.Trigger.FOREGROUND, false);
     }
     void focusHeader() { if (visible()) sources[source].requestFocus(); }
-    boolean visible() { return separatePage ? pageVisible : (repository.configured() || source >= 2) && enabled && dockVisible && fitsAboveDock; }
+    boolean visible() { return separatePage ? pageVisible : (repository.configured() || nuvioAccountSource() || source >= 2) && enabled && dockVisible && fitsAboveDock; }
     void fitAboveDock(float dockTop) {
         if (separatePage) return;
         lastDockTop = dockTop;
@@ -432,8 +584,8 @@ final class RecommendationsShelf {
     void resume() { if (enabled) refresh(AccountRefresh.Trigger.FOREGROUND, false); }
     void trimMemory() { repository.trimMemory(); }
     void tick() { if (enabled) refresh(AccountRefresh.Trigger.TICK, false); }
-    void pause() { host.removeCallbacks(focusRefresh); stremio.pause(); }
-    void close() { host.removeCallbacks(focusRefresh); if (ratingRequest != null) host.removeCallbacks(ratingRequest); ratings.close(); repository.close(); tv.close(); stremio.close(); }
+    void pause() { if (pendingTabSwitch != null) { host.removeCallbacks(pendingTabSwitch); pendingTabSwitch = null; } host.removeCallbacks(focusRefresh); if (artworkRequest != null) host.removeCallbacks(artworkRequest); nuvio.pause(); }
+    void close() { if (cinemaBackdrop != null && cinemaBackdrop.getParent() instanceof ViewGroup) ((ViewGroup) cinemaBackdrop.getParent()).removeView(cinemaBackdrop); if (pendingTabSwitch != null) { host.removeCallbacks(pendingTabSwitch); pendingTabSwitch = null; } host.removeCallbacks(focusRefresh); if (artworkRequest != null) host.removeCallbacks(artworkRequest); if (ratingRequest != null) host.removeCallbacks(ratingRequest); ratings.close(); repository.close(); tv.close(); nuvio.close(); }
     boolean focused() { return host.hasFocus(); }
     boolean returningFromItem() { return returningFromItem; }
     void returnedFromItem() { returningFromItem = false; }
@@ -481,18 +633,15 @@ final class RecommendationsShelf {
             options.add(activity.getString(R.string.reco_refresh));
             options.add(activity.getString(enabled ? R.string.reco_hide : R.string.reco_show));
             options.add(activity.getString(R.string.reco_reset_feedback));
-            options.add(activity.getString(stremio.connected() ? R.string.stremio_disconnect : R.string.stremio_connect));
+            options.add(activity.getString(nuvio.connected() ? R.string.nuvio_disconnect : R.string.nuvio_connect));
             if (repository.enhanced() && source == CatalogSource.RECENT) options.add(activity.getString(repository.recentOnly() ? R.string.reco_all_years : R.string.reco_recent_years));
-            final int tvChoice = options.size();
-            options.add(activity.getString(R.string.reco_tv_open));
             final int ratingChoice = options.size();
             options.add(activity.getString(R.string.ratings_settings));
             final int syncChoice = options.size();
             options.add(activity.getString(repository.feedbackSyncEnabled() ? R.string.reco_sync_disable : R.string.reco_sync_enable));
             CinemaMenu.show(activity, activity.getString(R.string.reco_menu),
                     choiceStatus.isEmpty() ? syncStatus : syncStatus + "\n" + choiceStatus, options, choice -> {
-                if (choice == tvChoice) { openTv(); }
-                else if (choice == ratingChoice) { ratingSettings(); }
+                if (choice == ratingChoice) { ratingSettings(); }
                 else if (choice == syncChoice) { feedbackSyncMenu(); }
                 else if (choice == 0) refresh(AccountRefresh.Trigger.FORCE, true);
                 else if (choice == 1) {
@@ -505,7 +654,7 @@ final class RecommendationsShelf {
                     repository.togglePeriod(); render();
                 } else {
                     enabled = true; activity.getSharedPreferences("recommendations", 0).edit().putBoolean("enabled", true).apply();
-                    source(CatalogSource.STREMIO, false); dockVisible(true); stremio.connect();
+                    source(CatalogSource.CONTINUE, false); dockVisible(true); nuvio.connect();
                 }
             });
             return;
@@ -516,10 +665,8 @@ final class RecommendationsShelf {
         labels.add(movieTab.getText().toString()); labels.add(showTab.getText().toString());
         labels.add(refreshTab.getText().toString()); labels.add(activity.getString(enabled ? R.string.reco_hide : R.string.reco_show));
         labels.add(activity.getString(R.string.reco_reset_feedback));
-        labels.add(activity.getString(stremio.connected() ? R.string.stremio_disconnect : R.string.stremio_connect));
+        labels.add(activity.getString(nuvio.connected() ? R.string.nuvio_disconnect : R.string.nuvio_connect));
         if (repository.enhanced() && source == CatalogSource.RECENT) labels.add(activity.getString(repository.recentOnly() ? R.string.reco_all_years : R.string.reco_recent_years));
-        final int tvChoice = labels.size();
-        labels.add(activity.getString(R.string.reco_tv_open));
         final int ratingChoice = labels.size();
         labels.add(activity.getString(R.string.ratings_settings));
         final int syncChoice = labels.size();
@@ -527,15 +674,14 @@ final class RecommendationsShelf {
         new AlertDialog.Builder(activity, dialogTheme).setTitle(activity.getString(R.string.reco_menu)
                 + (choiceStatus.isEmpty() ? "" : "\n" + choiceStatus))
                 .setItems(labels.toArray(new String[0]), (dialog, choice) -> {
-                    if (choice == tvChoice) { openTv(); }
-                    else if (choice == ratingChoice) { ratingSettings(); }
+                    if (choice == ratingChoice) { ratingSettings(); }
                     else if (choice == syncChoice) { feedbackSyncMenu(); }
                     else if (choice == order.length + 6) {
                         repository.togglePeriod(); render();
                     }
                     else if (choice == order.length + 5) {
                         enabled = true; activity.getSharedPreferences("recommendations", 0).edit().putBoolean("enabled", true).apply();
-                        source(CatalogSource.STREMIO, false); dockVisible(true); stremio.connect();
+                        source(CatalogSource.CONTINUE, false); dockVisible(true); nuvio.connect();
                     }
                     else if (choice == order.length + 4) {
                         if (!repository.resetFeedback()) Toast.makeText(activity, R.string.reco_feedback_error, Toast.LENGTH_SHORT).show();
@@ -547,20 +693,12 @@ final class RecommendationsShelf {
                         updateVisibility(); if (enabled) refresh(AccountRefresh.Trigger.FOREGROUND, true); focusDock.run();
                     } else {
                         enabled = true; activity.getSharedPreferences("recommendations", 0).edit().putBoolean("enabled", true).apply();
-                        if (choice < order.length && order[choice] == TV) { openTv(); return; }
                         if (choice < order.length) source(order[choice], true);
                         else if (source == TV && choice == order.length) { channelMenu(); return; }
                         else category(choice == order.length + 1);
                         dockVisible(true); focusDock.run(); focusCard(0);
                     }
                 }).setPositiveButton(R.string.done, null).show();
-    }
-    private void openTv() {
-        tvEnabled = true;
-        activity.getSharedPreferences("recommendations", 0).edit().putBoolean("tv_enabled", true).apply();
-        sources[TV].setVisibility(View.VISIBLE);
-        source(TV, true);
-        sources[TV].requestFocus();
     }
     private EditText ratingKeyInput(int hint, int maxLength) {
         EditText input = new EditText(activity);
@@ -634,13 +772,11 @@ final class RecommendationsShelf {
                 .setNegativeButton(android.R.string.cancel, null).show();
     }
     private void open(CatalogItem title) {
-        if (source == CatalogSource.STREMIO) {
-            StremioProgress.Item item = resumeItems.get(title.type + ":" + title.id);
+        if (source == CatalogSource.CONTINUE) {
+            NuvioProgress.Item item = resumeItems.get(title.type + ":" + title.id);
             if (item == null) return;
-            if (item.kind == StremioProgress.UPCOMING) { Toast.makeText(activity, R.string.stremio_not_released, Toast.LENGTH_SHORT).show(); return; }
-            Uri.Builder link = new Uri.Builder().scheme("stremio").authority("").appendPath("detail").appendPath(item.type).appendPath(item.id);
-            if (!item.video.isEmpty()) link.appendPath(item.video);
-            try { activity.startActivity(new Intent(Intent.ACTION_VIEW, link.build()).setPackage("com.stremio.one")); returningFromItem = true; }
+            if (item.kind == NuvioProgress.UPCOMING) { Toast.makeText(activity, R.string.nuvio_not_released, Toast.LENGTH_SHORT).show(); return; }
+            try { activity.startActivity(NuvioLinks.resumeIntent(activity.getPackageManager(), item)); returningFromItem = true; }
             catch (Exception ignored) { Toast.makeText(activity, R.string.reco_open_error, Toast.LENGTH_LONG).show(); }
             return;
         }
@@ -649,8 +785,7 @@ final class RecommendationsShelf {
             catch (Exception ignored) { Toast.makeText(activity, R.string.reco_open_error, Toast.LENGTH_LONG).show(); }
             return;
         }
-        Uri uri = new Uri.Builder().scheme("stremio").authority("").appendPath("detail").appendPath(title.type).appendPath(title.id).build();
-        try { activity.startActivity(new Intent(Intent.ACTION_VIEW, uri).setPackage("com.stremio.one")); returningFromItem = true; }
+        try { activity.startActivity(NuvioLinks.detailIntent(activity.getPackageManager(), title.type, title.id)); returningFromItem = true; }
         catch (Exception ignored) { Toast.makeText(activity, R.string.reco_open_error, Toast.LENGTH_LONG).show(); }
     }
     private final class Posters extends RecyclerView.Adapter<Poster> {
@@ -662,7 +797,7 @@ final class RecommendationsShelf {
         void replace(List<CatalogItem> next) {
             List<CatalogItem> limited = next.subList(0, Math.min(100, next.size()));
             StringBuilder signature = new StringBuilder();
-            if (source == CatalogSource.STREMIO) for (StremioProgress.Item item : stremio.items(stremioUpcoming))
+            if (source == CatalogSource.CONTINUE) for (NuvioProgress.Item item : nuvio.items(nuvioUpcoming))
                 signature.append(item.key()).append('/').append(item.video).append('/').append(item.position).append('/').append(item.duration).append(';');
             boolean same = renderedSource == source && renderedSecondary == secondary()
                     && values.size() == limited.size() && resumeSignature.equals(signature.toString());
@@ -677,38 +812,52 @@ final class RecommendationsShelf {
             if (same) return;
             boolean contextChanged = renderedSource != source || renderedSecondary != secondary();
             boolean resumeChanged = !resumeSignature.equals(signature.toString());
-            List<CatalogItem> previous = new ArrayList<>(values), replacement = new ArrayList<>(limited);
+            List<CatalogItem> replacement = new ArrayList<>(limited);
             String focusedKey = contextChanged ? "" : lastFocusedKey;
             boolean restoreFocus = !contextChanged && list.hasFocus();
-            androidx.recyclerview.widget.DiffUtil.DiffResult diff = androidx.recyclerview.widget.DiffUtil.calculateDiff(
-                    new androidx.recyclerview.widget.DiffUtil.Callback() {
-                        @Override public int getOldListSize() { return previous.size(); }
-                        @Override public int getNewListSize() { return replacement.size(); }
-                        @Override public boolean areItemsTheSame(int oldPosition, int newPosition) {
-                            CatalogItem a = previous.get(oldPosition), b = replacement.get(newPosition);
-                            return a.id.equals(b.id) && a.type.equals(b.type);
-                        }
-                        @Override public boolean areContentsTheSame(int oldPosition, int newPosition) {
-                            CatalogItem a = previous.get(oldPosition), b = replacement.get(newPosition);
-                            return !contextChanged && !resumeChanged && a.name.equals(b.name)
-                                    && a.year.equals(b.year) && a.poster.equals(b.poster)
-                                    && a.description.equals(b.description) && a.rating.equals(b.rating)
-                                    && a.genres.equals(b.genres) && a.provider.equals(b.provider);
-                        }
-                    });
             resumeSignature = signature.toString();
             renderedSource = source; renderedSecondary = secondary();
             // Keep in-flight images on ordinary refreshes. A different catalog cancels obsolete work.
-            if (contextChanged) repository.beginPosterBatch();
-            values.clear(); values.addAll(replacement);
-            lastFocusedCard = Math.max(0, RecommendationFocus.position(values, focusedKey, lastFocusedCard));
+            if (contextChanged) {
+                repository.beginPosterBatch();
+                if (artworkRequest != null) host.removeCallbacks(artworkRequest);
+                if (heroArtwork != null) { heroArtwork.animate().cancel(); heroArtwork.setTag(null); heroArtwork.setImageDrawable(null); }
+                values.clear(); values.addAll(replacement);
+                lastFocusedCard = Math.max(0, RecommendationFocus.position(values, focusedKey, lastFocusedCard));
+                selectedPreviewPos = -1;
+                notifyDataSetChanged();
+            } else {
+                List<CatalogItem> previous = new ArrayList<>(values);
+                androidx.recyclerview.widget.DiffUtil.DiffResult diff = androidx.recyclerview.widget.DiffUtil.calculateDiff(
+                        new androidx.recyclerview.widget.DiffUtil.Callback() {
+                            @Override public int getOldListSize() { return previous.size(); }
+                            @Override public int getNewListSize() { return replacement.size(); }
+                            @Override public boolean areItemsTheSame(int oldPosition, int newPosition) {
+                                CatalogItem a = previous.get(oldPosition), b = replacement.get(newPosition);
+                                return a.id.equals(b.id) && a.type.equals(b.type);
+                            }
+                            @Override public boolean areContentsTheSame(int oldPosition, int newPosition) {
+                                CatalogItem a = previous.get(oldPosition), b = replacement.get(newPosition);
+                                return !resumeChanged && a.name.equals(b.name)
+                                        && a.year.equals(b.year) && a.poster.equals(b.poster)
+                                        && a.description.equals(b.description) && a.rating.equals(b.rating)
+                                        && a.genres.equals(b.genres) && a.provider.equals(b.provider);
+                            }
+                        });
+                values.clear(); values.addAll(replacement);
+                lastFocusedCard = Math.max(0, RecommendationFocus.position(values, focusedKey, lastFocusedCard));
+                diff.dispatchUpdatesTo(this);
+            }
             final int restoredPosition = lastFocusedCard;
-            diff.dispatchUpdatesTo(this);
             if (restoreFocus) list.postOnAnimation(() -> {
                 if (visible() && list.hasFocus()) focusCard(restoredPosition);
             });
             if (preview != null) {
-                if (values.isEmpty()) preview.clear();
+                if (values.isEmpty()) {
+                    preview.clear();
+                    if (artworkRequest != null) host.removeCallbacks(artworkRequest);
+                    if (heroArtwork != null) { heroArtwork.setTag(null); heroArtwork.setImageDrawable(null); }
+                }
                 else showPreview(Math.min(lastFocusedCard, values.size() - 1));
             }
         }
@@ -722,31 +871,20 @@ final class RecommendationsShelf {
                 holder.itemView.animate().cancel();
                 holder.itemView.setScaleX(1f); holder.itemView.setScaleY(1f);
                 holder.itemView.setTranslationY(0f);
+                holder.itemView.setTranslationZ(0f);
                 holder.boundKey = boundKey;
             }
-            holder.title.setText(title.name); holder.year.setText(caption(title));
+            if (holder.title != null) holder.title.setText(title.name);
+            if (holder.year != null) holder.year.setText(caption(title));
             if (refined) holder.itemView.setSelected(position == lastFocusedCard);
-            StremioProgress.Item resume = source == CatalogSource.STREMIO ? resumeItems.get(title.type + ":" + title.id) : null;
+            NuvioProgress.Item resume = source == CatalogSource.CONTINUE ? resumeItems.get(title.type + ":" + title.id) : null;
             holder.progress.setVisibility(resume != null && resume.percent() >= 0 ? View.VISIBLE : View.GONE);
             if (resume != null) holder.progress.setProgress(Math.max(0, resume.percent()));
             ViewGroup.LayoutParams params = holder.itemView.getLayoutParams();
-            int width = dp("tv".equals(title.type) ? 156 : refined ? (separatePage ? 144 : 120) : source == CatalogSource.STREMIO ? 156 : 120);
+            int width = dp("tv".equals(title.type) ? 168 : refined ? (separatePage ? 156 : 128) : source == CatalogSource.CONTINUE ? 156 : 120);
             if (params.width != width) { params.width = width; holder.itemView.setLayoutParams(params); }
             holder.itemView.setContentDescription(title.name + " \u00B7 " + caption(title));
-            holder.itemView.setOnClickListener(v -> open(title)); repository.poster(title.poster, holder.image);
-            holder.itemView.setOnLongClickListener("tv".equals(title.type) || source == CatalogSource.STREMIO ? null : v -> { feedbackMenu(title); return true; });
-            holder.itemView.setOnKeyListener((v, key, event) -> {
-                if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
-                if (key == KeyEvent.KEYCODE_DPAD_DOWN) { focusDock.run(); return true; }
-                if (key == KeyEvent.KEYCODE_DPAD_UP) { (refined ? sources[source] : secondary() ? showTab : movieTab).requestFocus(); return true; }
-                int current = holder.getBindingAdapterPosition();
-                if (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                    int from = pendingFocus >= 0 ? pendingFocus : current;
-                    focusCard(from + (key == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1));
-                    return true;
-                }
-                return false;
-            });
+            repository.poster(title.poster, holder.image);
         }
     }
     private final class Poster extends RecyclerView.ViewHolder {
@@ -757,40 +895,84 @@ final class RecommendationsShelf {
         Poster() {
             super(new LinearLayout(activity)); LinearLayout card = (LinearLayout) itemView;
             card.setId(R.id.recommendation_card); card.setOrientation(LinearLayout.VERTICAL);
-            RecyclerView.LayoutParams params = new RecyclerView.LayoutParams(dp(100), -1); params.rightMargin = dp(refined ? 12 : 15);
-            card.setLayoutParams(params); card.setPadding(dp(3), dp(3), dp(3), dp(3));
+            RecyclerView.LayoutParams params = new RecyclerView.LayoutParams(dp(100), -1); params.rightMargin = dp(refined ? 14 : 15);
+            card.setLayoutParams(params); card.setPadding(refined ? 0 : dp(3), refined ? 0 : dp(3), refined ? 0 : dp(3), refined ? 0 : dp(3));
             card.setFocusable(true); card.setClickable(true);
-            image = new ImageView(activity); image.setScaleType(refined ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP);
-            image.setBackgroundColor(0xFF20232A); card.addView(image, new LinearLayout.LayoutParams(-1, 0, 1));
+            image = new ImageView(activity); image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            image.setBackgroundColor(0xFF151A22); card.addView(image, new LinearLayout.LayoutParams(-1, 0, 1));
             if (refined) {
-                image.setBackground(HomeAppearance.surface(dp(4), HomeAppearance.SURFACE, 0, 0));
-                image.setClipToOutline(true);
+                final float cornerRadius = dp(10);
+                card.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                    @Override public void getOutline(View view, android.graphics.Outline outline) {
+                        outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), cornerRadius);
+                    }
+                });
+                card.setClipToOutline(true);
+                card.setBackgroundColor(0xFF151A22);
                 StateListDrawable selection = new StateListDrawable();
-                selection.addState(new int[]{android.R.attr.state_focused}, HomeAppearance.surface(dp(6), 0, dp(2), HomeAppearance.TEXT));
-                selection.addState(new int[]{android.R.attr.state_selected}, HomeAppearance.surface(dp(6), 0, dp(1), HomeAppearance.ACCENT));
-                selection.addState(new int[]{}, HomeAppearance.surface(dp(6), 0, 0, 0));
+                selection.addState(new int[]{android.R.attr.state_focused},
+                        HomeAppearance.surface(cornerRadius, 0, Math.max(2, dp(2.5f)), 0xFFFFFFFF));
+                selection.addState(new int[]{android.R.attr.state_selected},
+                        HomeAppearance.surface(cornerRadius, 0, Math.max(1, dp(1.5f)), 0x80F0C674));
+                selection.addState(new int[]{},
+                        HomeAppearance.surface(cornerRadius, 0, Math.max(1, dp(1f)), 0x1AFFFFFF));
+                card.setForeground(selection);
+            } else {
+                StateListDrawable selection = new StateListDrawable();
+                GradientDrawable focusedBg = new GradientDrawable(); focusedBg.setCornerRadius(dp(7));
+                focusedBg.setColor(0xFF202C43); focusedBg.setStroke(dp(2), 0xFFB1C6FF);
+                GradientDrawable idleBg = new GradientDrawable(); idleBg.setCornerRadius(dp(7));
+                idleBg.setColor(0x00141416);
+                selection.addState(new int[]{android.R.attr.state_focused}, focusedBg);
+                selection.addState(new int[]{}, idleBg);
                 card.setBackground(selection);
             }
             progress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal); progress.setMax(100);
             progress.setProgressTintList(ColorStateList.valueOf(0xFF9CB7FF)); progress.setVisibility(View.GONE);
             card.addView(progress, new LinearLayout.LayoutParams(-1, dp(4)));
-            title = text("", refined ? 14 : 11, Color.WHITE); title.setMaxLines(refined ? 2 : 1); title.setEllipsize(TextUtils.TruncateAt.END);
-            card.addView(title, new LinearLayout.LayoutParams(-1, dp(refined ? 36 : 20)));
-            year = text("", refined ? 12 : 10, refined ? HomeAppearance.MUTED : 0xFF9BA3B3); year.setMaxLines(refined ? 2 : 1); year.setEllipsize(TextUtils.TruncateAt.END);
-            card.addView(year, new LinearLayout.LayoutParams(-1, dp(refined ? 28 : 16)));
-            if (refined) { title.setVisibility(View.GONE); year.setVisibility(View.GONE); }
+            if (refined) {
+                title = null;
+                year = null;
+            } else {
+                title = text("", 11, Color.WHITE); title.setMaxLines(1); title.setEllipsize(TextUtils.TruncateAt.END);
+                card.addView(title, new LinearLayout.LayoutParams(-1, dp(20)));
+                year = text("", 10, 0xFF9BA3B3); year.setMaxLines(1); year.setEllipsize(TextUtils.TruncateAt.END);
+                card.addView(year, new LinearLayout.LayoutParams(-1, dp(16)));
+            }
+            card.setOnClickListener(v -> {
+                int pos = getBindingAdapterPosition();
+                if (pos >= 0 && pos < adapter.values.size()) open(adapter.values.get(pos));
+            });
+            card.setOnLongClickListener(v -> {
+                int pos = getBindingAdapterPosition();
+                if (pos < 0 || pos >= adapter.values.size()) return false;
+                CatalogItem item = adapter.values.get(pos);
+                if ("tv".equals(item.type) || source == CatalogSource.CONTINUE) return false;
+                feedbackMenu(item);
+                return true;
+            });
+            card.setOnKeyListener((v, key, event) -> {
+                if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
+                if (key == KeyEvent.KEYCODE_DPAD_DOWN) { focusDock.run(); return true; }
+                if (key == KeyEvent.KEYCODE_DPAD_UP) { (refined ? sources[source] : (secondary() ? showTab : movieTab)).requestFocus(); return true; }
+                int current = getBindingAdapterPosition();
+                if (current == RecyclerView.NO_POSITION) return false;
+                if (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    int from = pendingFocus >= 0 ? pendingFocus : current;
+                    focusCard(from + (key == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1));
+                    return true;
+                }
+                return false;
+            });
             card.setOnFocusChangeListener((v, focused) -> {
                 v.animate().cancel();
-                float scale = focused && animations ? 1.045f : 1f;
+                float scale = focused && animations ? 1.06f : 1f;
                 if (animations) v.animate().scaleX(scale).scaleY(scale)
-                        .translationY(focused && !reducedMotion ? -dp(2) : 0f)
+                        .translationY(focused && !reducedMotion ? -dp(4) : 0f)
+                        .translationZ(focused ? dp(8) : 0f)
                         .setDuration(reducedMotion ? Motion.REDUCED_MS : Motion.FOCUS_MS)
-                        .setInterpolator(new android.view.animation.DecelerateInterpolator(1.5f)).start();
-                else { v.setScaleX(1f); v.setScaleY(1f); v.setTranslationY(0f); }
-                GradientDrawable background = new GradientDrawable(); background.setCornerRadius(dp(7));
-                background.setColor(focused ? 0xFF202C43 : 0x00141416);
-                if (focused) background.setStroke(dp(2), 0xFFB1C6FF);
-                if (!refined) card.setBackground(background);
+                        .setInterpolator(FOCUS_INTERPOLATOR).start();
+                else { v.setScaleX(1f); v.setScaleY(1f); v.setTranslationY(0f); v.setTranslationZ(0f); }
                 if (focused) {
                     int position = getBindingAdapterPosition();
                     if (position >= 0 && position < adapter.values.size()) {
@@ -800,20 +982,41 @@ final class RecommendationsShelf {
                         if (refined) showPreview(position);
                         else status.setText(selected.name + " \u00B7 " + caption(selected));
                     }
-                } else updateStatus();
+                } else if (!refined) updateStatus();
             });
         }
     }
     private void showPreview(int position) {
         if (preview == null || position < 0 || position >= adapter.values.size()) return;
         CatalogItem item = adapter.values.get(position);
-        for (int i = 0; i < list.getChildCount(); i++) {
-            View card = list.getChildAt(i);
-            card.setSelected(list.getChildAdapterPosition(card) == position);
+        if (selectedPreviewPos != position) {
+            if (selectedPreviewPos >= 0) {
+                RecyclerView.ViewHolder oldHolder = list.findViewHolderForAdapterPosition(selectedPreviewPos);
+                if (oldHolder != null) oldHolder.itemView.setSelected(false);
+            }
+            RecyclerView.ViewHolder newHolder = list.findViewHolderForAdapterPosition(position);
+            if (newHolder != null) newHolder.itemView.setSelected(true);
+            selectedPreviewPos = position;
         }
         RatingData cached = ratings.cached(item.type, item.id);
         List<RatingData.Cell> formatted = cached == null ? java.util.Collections.emptyList() : cached.cells(activity.getResources().getConfiguration().getLocales().get(0), activity.getString(R.string.ratings_votes), activity.getString(R.string.ratings_reviews_short));
         preview.show(item, caption(item), formatted);
+        if (heroArtwork != null) {
+            if (artworkRequest != null) host.removeCallbacks(artworkRequest);
+            if (item.id.matches("tt[0-9]+")) {
+                String identity = RecommendationFocus.key(item);
+                artworkRequest = () -> {
+                    if (visible() && identity.equals(lastFocusedKey))
+                        repository.artwork("https://images.metahub.space/background/medium/" + item.id + "/img",
+                                heroArtwork, dp(720), dp(405), animations && !reducedMotion,
+                                cinemaBackdrop != null ? 1f : 0.60f);
+                };
+                host.postDelayed(artworkRequest, 180);
+            } else {
+                heroArtwork.setTag(null);
+                heroArtwork.setImageDrawable(null);
+            }
+        }
         if (ratingRequest != null) host.removeCallbacks(ratingRequest);
         if (cached == null && ratings.configured()) {
             String identity = RecommendationFocus.key(item);
@@ -825,7 +1028,16 @@ final class RecommendationsShelf {
         }
     }
     private String caption(CatalogItem item) {
-        if (source == CatalogSource.WATCHLY) return "Watchly · " + item.year;
+        if (source == CatalogSource.NUVIO_CATALOGS) {
+            return (!item.provider.isEmpty() ? item.provider : "Nuvio") + (item.year.isEmpty() ? "" : " · " + item.year);
+        }
+        if (source == CatalogSource.LIBRARY) {
+            return "Nuvio" + (item.year.isEmpty() ? "" : " · " + item.year);
+        }
+        if (source == CatalogSource.TRENDING || source == CatalogSource.RECENT) {
+            String origin = "TMDb".equals(item.provider) ? "TMDb" : "Cinemeta";
+            return origin + (item.year.isEmpty() ? "" : " · " + item.year);
+        }
         if ("TMDb".equals(item.provider)) return "TMDb · " + item.year;
         return item.year;
     }

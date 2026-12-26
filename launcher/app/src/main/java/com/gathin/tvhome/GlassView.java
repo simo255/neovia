@@ -28,7 +28,12 @@ public class GlassView extends View {
     private int glowAlpha = 0x30;
     private boolean refined;
 
-    void setRefined(boolean value) { refined = value; invalidate(); }
+    void setRefined(boolean value) {
+        refined = value;
+        // Refined mode draws only a single 2dp outline stroke; an offscreen hardware layer wastes GPU memory.
+        setLayerType(value ? LAYER_TYPE_NONE : LAYER_TYPE_HARDWARE, null);
+        invalidate();
+    }
 
     public GlassView(Context context, AttributeSet attrs) {
         super(context, attrs);

@@ -10,6 +10,8 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.SocketTimeoutException
+import java.net.URI
+import java.net.URISyntaxException
 import java.util.zip.CRC32
 
 /**
@@ -56,8 +58,10 @@ object HdHomeRun {
         val host = clean(cfg.url)
         if (host.isEmpty()) throw IOException("Enter the tuner's address, or scan for it")
         try {
-            val lineupUrl = runCatching { JSONObject(Http.text("http://$host/discover.json", 64 * 1024)).optString("LineupURL") }
-                .getOrNull()?.takeIf { it.startsWith("http") } ?: "http://$host/lineup.json"
+            Http.validateUrl("http://$host/discover.json", allowPrivate = true)
+            val discover = runCatching { JSONObject(Http.text("http://$host/discover.json", 64 * 1024)) }.getOrNull()
+            val rawLineup = discover?.optString("LineupURL")?.trim().orEmpty()
+            val lineupUrl = if (rawLineup.isEmpty()) "http://$host/lineup.json" else pinLineupUrl(rawLineup, host)
             val arr = JSONArray(Http.text(lineupUrl, 8L * 1024 * 1024))
             return parseLineup(arr, cfg)
         } catch (e: org.json.JSONException) {
@@ -65,6 +69,24 @@ object HdHomeRun {
         } catch (e: Exception) {
             throw Http.friendly(e)
         }
+    }
+
+    internal fun pinLineupUrl(rawLineup: String, expectedHostPort: String): String {
+        val expected = try { URI("http://$expectedHostPort") } catch (_: URISyntaxException) {
+            throw Http.HttpError("The tuner address is not valid")
+        }
+        val expectedHost = expected.host?.lowercase() ?: throw Http.HttpError("The tuner address is not valid")
+        val expectedPort = if (expected.port != -1) expected.port else 80
+        val candidate = try { URI(rawLineup) } catch (_: URISyntaxException) {
+            throw Http.HttpError("The tuner returned an untrusted channel list address")
+        }
+        val candidateScheme = candidate.scheme?.lowercase()
+        val candidateHost = candidate.host?.lowercase()
+        val candidatePort = if (candidate.port != -1) candidate.port else 80
+        if (candidateScheme != "http" || candidate.userInfo != null || candidateHost != expectedHost || candidatePort != expectedPort) {
+            throw Http.HttpError("The tuner returned an untrusted channel list address")
+        }
+        return candidate.toString()
     }
 
     /** Encrypted cable channels (DRM 1) cannot be played by any app but the tuner maker's, so they are skipped. */
@@ -86,7 +108,11 @@ object HdHomeRun {
         return ProviderResult(out, emptyList(), skipped)
     }
 
-    private fun clean(h: String) = h.trim().removePrefix("http://").removePrefix("https://").substringBefore('/')
+    private fun clean(h: String) = h.trim()
+        .replaceFirst(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+        .substringBefore('/')
+        .substringBefore('?')
+        .substringBefore('#')
 
     internal fun request(): ByteArray {
         // Payload: device type = any (tag 1), device id = any (tag 2), each 4 bytes.

@@ -5,7 +5,11 @@ import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.SocketTimeoutException
+import java.net.URI
+import java.net.URISyntaxException
 import java.net.URL
 import java.net.UnknownHostException
 import java.util.zip.GZIPInputStream
@@ -15,23 +19,113 @@ import javax.net.ssl.SSLException
 object Http {
     class HttpError(message: String) : IOException(message)
 
-    fun open(url: String, maxBytes: Long, headers: Map<String, String> = emptyMap()): InputStream {
+    internal data class Origin(val scheme: String, val host: String, val port: Int)
+
+    internal var resolveHost: (String) -> Array<InetAddress> = { InetAddress.getAllByName(it) }
+    internal var connectionFactory: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection }
+
+    internal fun isForbiddenAddress(addr: InetAddress): Boolean =
+        addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isMulticastAddress || addr.isAnyLocalAddress
+
+    internal fun isPrivateAddress(addr: InetAddress): Boolean =
+        addr.isSiteLocalAddress || (addr is Inet6Address && (addr.address[0].toInt() and 0xFE) == 0xFC)
+
+    internal fun parseHttpUri(raw: String): URI {
+        if (raw.isEmpty() || raw.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7f }) {
+            throw HttpError("The address is not valid")
+        }
+        val uri = try { URI(raw) } catch (_: URISyntaxException) {
+            throw HttpError("The address is not valid")
+        }
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "http" && scheme != "https") {
+            throw HttpError("The address must start with http:// or https://")
+        }
+        if (uri.host.isNullOrBlank() || (uri.port != -1 && uri.port !in 1..65535)) {
+            throw HttpError("The address is not valid")
+        }
+        return uri
+    }
+
+    internal fun originOf(uri: URI): Origin {
+        val scheme = uri.scheme.lowercase()
+        val host = uri.host.lowercase()
+        val port = if (uri.port != -1) uri.port else if (scheme == "https") 443 else 80
+        return Origin(scheme, host, port)
+    }
+
+    /** Resolves and validates [uri]. Returns true if any resolved address is a private LAN address. */
+    internal fun validateTarget(uri: URI, allowPrivate: Boolean): Boolean {
+        val host = uri.host.removePrefix("[").removeSuffix("]")
+        val addresses = try { resolveHost(host) } catch (e: IOException) { throw friendly(e) }
+        if (addresses.isEmpty()) throw HttpError("Can't find that server. Check the address and the TV's network")
+        var hasPrivate = false
+        for (addr in addresses) {
+            if (isForbiddenAddress(addr)) {
+                throw HttpError("Blocked a request to a local or restricted network address")
+            }
+            if (isPrivateAddress(addr)) {
+                if (!allowPrivate) {
+                    throw HttpError("Blocked a request to a private network address")
+                }
+                hasPrivate = true
+            }
+        }
+        return hasPrivate
+    }
+
+    fun validateUrl(url: String, allowPrivate: Boolean = true): Boolean =
+        validateTarget(parseHttpUri(url), allowPrivate)
+
+    /** True if [url] is a valid HTTP(S) URL resolving to a permitted private LAN address. */
+    fun isPrivateOrigin(url: String): Boolean = runCatching {
+        val uri = parseHttpUri(url.trim())
+        val host = uri.host.removePrefix("[").removeSuffix("]")
+        val addresses = resolveHost(host)
+        addresses.isNotEmpty() && addresses.none { isForbiddenAddress(it) } && addresses.any { isPrivateAddress(it) }
+    }.getOrDefault(false)
+
+    fun open(
+        url: String,
+        maxBytes: Long,
+        headers: Map<String, String> = emptyMap(),
+        allowPrivate: Boolean = true,
+    ): InputStream {
         var current = url
+        var currentHeaders = headers
+        var canAccessPrivate = allowPrivate
         repeat(6) {
-            val c = URL(current).openConnection() as HttpURLConnection
+            val currentUri = parseHttpUri(current)
+            val isPrivateHop = validateTarget(currentUri, canAccessPrivate)
+            if (!isPrivateHop) canAccessPrivate = false
+            val currentUrl = currentUri.toURL()
+            val c = connectionFactory(currentUrl)
             c.connectTimeout = 15_000
             c.readTimeout = 30_000
             c.instanceFollowRedirects = false
-            c.setRequestProperty("User-Agent", headers["User-Agent"] ?: "TVHub/1.0 (Android TV)")
+            val userAgent = currentHeaders.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+                ?: "TVHub/1.0 (Android TV)"
+            c.setRequestProperty("User-Agent", userAgent)
             c.setRequestProperty("Accept-Encoding", "gzip")
-            headers.forEach { (k, v) -> if (k != "User-Agent") c.setRequestProperty(k, v) }
+            currentHeaders.forEach { (k, v) -> if (!k.equals("User-Agent", ignoreCase = true)) c.setRequestProperty(k, v) }
             val code = try { c.responseCode } catch (e: IOException) { c.disconnect(); throw friendly(e) }
             if (code in 300..399) {
                 val loc = c.getHeaderField("Location")
                 c.disconnect()
                 if (loc.isNullOrEmpty()) throw HttpError("The server redirected without saying where")
-                current = URL(URL(current), loc).toString()
-                if (!current.startsWith("http://") && !current.startsWith("https://")) throw HttpError("The server redirected to an unsupported address")
+                val nextUrl = try { URL(currentUrl, loc) } catch (_: Exception) {
+                    throw HttpError("The server redirected to an unsupported address")
+                }
+                val nextUri = try { parseHttpUri(nextUrl.toString()) } catch (_: HttpError) {
+                    throw HttpError("The server redirected to an unsupported address")
+                }
+                if (currentUri.scheme.equals("https", ignoreCase = true) && nextUri.scheme.equals("http", ignoreCase = true)) {
+                    throw HttpError("Blocked an insecure redirect from HTTPS to HTTP")
+                }
+                if (originOf(nextUri) != originOf(currentUri)) {
+                    currentHeaders = emptyMap()
+                }
+                current = nextUri.toString()
                 return@repeat
             }
             if (code !in 200..299) {
@@ -53,7 +147,8 @@ object Http {
         throw HttpError("Too many redirects")
     }
 
-    fun text(url: String, maxBytes: Long = 4L * 1024 * 1024): String = open(url, maxBytes).use { it.readBytes().toString(Charsets.UTF_8) }
+    fun text(url: String, maxBytes: Long = 4L * 1024 * 1024, allowPrivate: Boolean = true): String =
+        open(url, maxBytes, allowPrivate = allowPrivate).use { it.readBytes().toString(Charsets.UTF_8) }
 
     fun friendly(e: Throwable): IOException = when (e) {
         is HttpError -> e

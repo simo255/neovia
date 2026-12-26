@@ -92,4 +92,20 @@ class M3uParserTest {
         val a = parse("#EXTM3U\n#EXTINF:-1 TVG-ID=\"x\" tvg-id=\"y\",N\nhttp://h/n\n").channels[0]
         assertEquals("x", a.tvgId)
     }
+
+    @Test fun isHttpRequiresValidHttpOrHttpsUriWithHost() {
+        assertTrue(M3uParser.isHttp("http://h/1"))
+        assertTrue(M3uParser.isHttp("https://example.com:8443/live/stream.m3u8?a=1"))
+        assertTrue(M3uParser.isHttp("http://192.168.1.10:8000/guide.xml.gz"))
+        assertTrue(M3uParser.isHttp("http://[2001:db8::1]:8080/stream"))
+
+        assertFalse(M3uParser.isHttp("http:///path"))
+        assertFalse(M3uParser.isHttp("http://:8080/path"))
+        assertFalse(M3uParser.isHttp("http://"))
+        assertFalse(M3uParser.isHttp("https://"))
+        assertFalse(M3uParser.isHttp("http://example.com:99999/a"))
+        assertFalse(M3uParser.isHttp("http://example.com/path with space"))
+        assertFalse(M3uParser.isHttp("ftp://example.com/a"))
+        assertFalse(M3uParser.isHttp("javascript:http://example.com"))
+    }
 }

@@ -42,6 +42,7 @@ data class RawChannel(
     val url: String,
     val userAgent: String? = null,
     val referrer: String? = null,
+    val allowPrivateLogo: Boolean = false,
 )
 
 data class StreamRef(val url: String, val userAgent: String?, val referrer: String?, val sourceName: String)
@@ -60,6 +61,7 @@ data class Channel(
     /** XMLTV channel ids whose programmes belong to this channel. Empty: no guide data. */
     val epgIds: List<String>,
     val streams: List<StreamRef>,
+    val allowPrivateLogo: Boolean = false,
 ) {
     val sourceNames: List<String> get() = streams.map { it.sourceName }.distinct()
 }

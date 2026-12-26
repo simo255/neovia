@@ -244,12 +244,12 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         this.fillDock = cfg.fillDock;
         this.hidden = new HashSet<>(cfg.hiddenApps);
         this.libraryPreload = new HashSet<>(cfg.libraryApps);
-        this.animations = cfg.animations;
+        this.animations = Motion.allowsAnimations(ctx, cfg);
         this.refinedTiles = cfg.refinedHome;
-        this.advancedEffects = cfg.animations && cfg.advancedEffects;
+        this.advancedEffects = this.animations && cfg.advancedEffects;
         this.showHomeSettings = cfg.showHomeSettingsShortcut;
         this.showLibrary = cfg.appLibrary;
-        this.reducedMotion = cfg.reducedMotion;
+        this.reducedMotion = Motion.isReduced(ctx, cfg);
         this.focusOvershoot = cfg.focusOvershoot;
         this.rowsBelowDock = cfg.rowsBelowDock;
         this.dockTitle = cfg.dockTitle;

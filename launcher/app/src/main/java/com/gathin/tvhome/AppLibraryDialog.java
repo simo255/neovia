@@ -75,6 +75,7 @@ final class AppLibraryDialog {
     /** Only the latest load fills the catalogue, and it shows the popup if an opening is waiting. */
     private final LibraryLoads loads = new LibraryLoads();
     private final Activity activity;
+    private final Config config;
     private final Predicate<String> onHome;
     private final Runnable changed;
     private final LinearLayout panel;
@@ -119,7 +120,7 @@ final class AppLibraryDialog {
         highlight.setLayoutParams(lp);
         highlight.setTranslationY(rect.top - dp(6));
         float x = rect.left - dp(6) + scrollOffset;
-        if (!highlightShown || !animate || !animations) {
+        if (!highlightShown || !animate || !animations || !Motion.allowsAnimations(activity, config)) {
             spring.cancel();
             highlight.setTranslationX(x - scrollOffset);
         } else spring.animateToFinalPosition(x);
@@ -141,8 +142,9 @@ final class AppLibraryDialog {
         if (popup.isShowing()) popup.update(width, height);
     }
 
-    AppLibraryDialog(Activity activity, boolean animations, boolean reducedMotion, boolean selectionMode, Predicate<String> onHome, Runnable changed, Runnable dismissed) {
+    AppLibraryDialog(Activity activity, Config config, boolean animations, boolean reducedMotion, boolean selectionMode, Predicate<String> onHome, Runnable changed, Runnable dismissed) {
         this.activity = activity;
+        this.config = config;
         this.animations = animations;
         this.rtl = activity.getResources().getBoolean(R.bool.rtl_app_grid);
         this.reducedMotion = reducedMotion;
@@ -196,8 +198,12 @@ final class AppLibraryDialog {
             params.dimAmount = 0.55f;
             activity.getWindowManager().updateViewLayout(container, params);
         }
-        panel.setAlpha(0f);
-        panel.animate().alpha(1f).setDuration(reducedMotion ? Motion.REDUCED_MS : 180).start();
+        if (!Motion.allowsAnimations(activity, config)) {
+            panel.setAlpha(1f);
+        } else {
+            panel.setAlpha(0f);
+            panel.animate().alpha(1f).setDuration(reducedMotion ? Motion.REDUCED_MS : 180).start();
+        }
     }
 
     /** Called by the activity's existing package receiver; an uninstall cannot leave a stale action. */
@@ -550,13 +556,20 @@ final class AppLibraryDialog {
                 panelLocation[0] + panel.getWidth(), panelLocation[1] + panel.getHeight());
         int x = Math.max(screen.left + dp(12), Math.min(location[0] + anchor.getWidth() - dp(12), screen.right - menuWidth - dp(12)));
         int y = Math.max(screen.top + dp(12), Math.min(location[1] + dp(8), screen.bottom - menuPanel.getMeasuredHeight() - dp(12)));
-        menuPanel.setAlpha(0f);
-        menuPanel.setPivotY(0f);
-        menuPanel.setScaleY(0.92f);
-        menuPanel.setTranslationY(-dp(8));
-        menu.showAtLocation(activity.getWindow().getDecorView(), Gravity.TOP | Gravity.START, x, y);
-        menuPanel.animate().alpha(1f).scaleY(1f).translationY(0f).setDuration(reducedMotion ? Motion.REDUCED_MS : 220)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+        if (!Motion.allowsAnimations(activity, config)) {
+            menuPanel.setAlpha(1f);
+            menuPanel.setScaleY(1f);
+            menuPanel.setTranslationY(0f);
+            menu.showAtLocation(activity.getWindow().getDecorView(), Gravity.TOP | Gravity.START, x, y);
+        } else {
+            menuPanel.setAlpha(0f);
+            menuPanel.setPivotY(0f);
+            menuPanel.setScaleY(0.92f);
+            menuPanel.setTranslationY(-dp(8));
+            menu.showAtLocation(activity.getWindow().getDecorView(), Gravity.TOP | Gravity.START, x, y);
+            menuPanel.animate().alpha(1f).scaleY(1f).translationY(0f).setDuration(reducedMotion ? Motion.REDUCED_MS : 220)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+        }
         rows.getChildAt(0).requestFocus();
     }
 

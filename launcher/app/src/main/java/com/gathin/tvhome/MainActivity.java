@@ -17,6 +17,7 @@ import android.content.pm.ResolveInfo;
 import android.content.pm.ChangedPackages;
 import android.content.res.ColorStateList;
 import android.content.res.Resources;
+import android.database.ContentObserver;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -90,6 +91,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * tvOS style home: black, a pinned dock row, an app grid, and one glass highlight that springs between tiles.
@@ -148,6 +151,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private Runnable pageFocusRequest;
     private int pageFocusGeneration;
     private boolean pageFocusParked, rootWasFocusable, rootWasTouchFocusable;
+    private View headerShade;
     private View recommendationShade;
     private RecyclerView grid;
     private FrameLayout root;
@@ -210,7 +214,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private SkyView sky;
     private String vpnApp;
     private boolean vpnActiveOnly, networkPillEnabled, vpnLocationEnabled;
-    private final Runnable vpnStatusChanged = this::updateWifiLabel;
+    private NetworkPillModel.Config networkPillConfig;
+    private NetworkPillModel.State lastPillState;
+    private final Runnable vpnStatusChanged = () -> this.networkPill.renderFromCache();
     private SpringAnimation springX, springY;
     private float glassTargetX, glassTargetY;
     // How far the grid has scrolled the glass. springY works without it, in grid content space, so a
@@ -218,6 +224,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private float glassScrollShift;
     private int glassCardW;   // width of the tile the glass was last fitted to
     private boolean glassShown;
+    private final GlassRefit glassRefit = new GlassRefit();
+    private final Runnable glassRefitRunnable = () -> {
+        if (glassRefit.consume()) refitGlass();
+    };
     private final Rect tileRect = new Rect();
     private final Rect revealRect = new Rect();
     // Static so they survive the activity being destroyed while another app is open (low-memory TVs,
@@ -233,6 +243,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private boolean settingsKeyPanel;
     /** Calmer motion for weak GPUs (config.xml, reduced_motion): stiff spring, short fades, no replay. */
     private boolean reducedMotion;
+    private Config config;
+    private boolean animatorScaleRegistered;
     /** config.xml dock_row: the first row is a separate dock (band, parked low, top shelf) rather than plain grid. */
     private boolean dockRow;
     /** The highlight springs past its target (config.xml, focus_overshoot); false goes straight there. */
@@ -297,6 +309,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private RecyclerView.OnScrollListener pendingFocusScroll;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ContentObserver animatorScaleObserver = new ContentObserver(handler) {
+        @Override
+        public void onChange(boolean selfChange) {
+            refreshMotionState();
+        }
+    };
+    private final ExecutorService networkExecutor = Executors.newSingleThreadExecutor();
+    private final NetworkPillModel.Refresher networkPill = new NetworkPillModel.Refresher(
+            networkExecutor, handler::post, this::queryNetworkSnapshot, snapshot -> renderWifiPill(snapshot, false));
     /** Refreshes the network pill when the connection changes: at boot Wi-Fi often connects after Home is shown. */
     private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
         @Override
@@ -380,6 +401,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         density = getResources().getDisplayMetrics().density;
         // config.xml, overlaid by config.json from a pushed theme (see Config and tools/theme.sh).
         Config cfg = Config.load(this);
+        config = cfg;
         refinedHome = cfg.refinedHome;
         appsFirstHome = cfg.appsFirstHome;
         appLibrarySelection = cfg.appLibrarySelection;
@@ -391,9 +413,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         settingsKeycodes = cfg.settingsKeycodes;
         settingsKeyPanel = cfg.settingsKeyPanel;
         COLUMNS = cfg.columns;
-        animations = cfg.animations;
-        advancedEffects = cfg.animations && cfg.advancedEffects;
-        reducedMotion = cfg.reducedMotion;
+        animations = Motion.allowsAnimations(this, cfg);
+        advancedEffects = animations && cfg.advancedEffects;
+        reducedMotion = Motion.isReduced(this, cfg);
         dockRow = cfg.dockRow;
         focusOvershoot = cfg.focusOvershoot;
         festival = cfg.festival;
@@ -419,6 +441,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         // the theme's background, so launch looks the same.
         getWindow().setBackgroundDrawable(null);
         wallpaperPlayer = new WallpaperPlayer(this, root, cfg);
+        if (WallpaperScrim.shouldAttachHeaderShade(wallpaperPlayer.available(), false)) ensureHeaderShade();
         sky = findViewById(R.id.sky);
         sky.setIntensity(cfg.skyIntensity);
         glass = findViewById(R.id.glass);
@@ -466,7 +489,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         // Compound drawable padding is only final after layout. Refit the VPN capsule then,
         // rather than leaving it ellipsized until the first minute/network tick after startup.
         btnWifi.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-            if (r - l != oldR - oldL || b - t != oldB - oldT) btnWifi.post(this::updateWifiLabel);
+            if (r - l != oldR - oldL || b - t != oldB - oldT) btnWifi.post(this::refitWifiPill);
         });
         shamsiDate = findViewById(R.id.shamsiDate);
         stats = findViewById(R.id.stats);
@@ -541,6 +564,17 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 if (immediate || reducedMotion || !animations) parent.scrollBy(0, dy);
                 else parent.smoothScrollBy(0, dy);
                 return true;
+            }
+
+            @Override
+            public void onLayoutCompleted(RecyclerView.State state) {
+                super.onLayoutCompleted(state);
+                // A child can move during a RecyclerView layout without the grid itself resizing or
+                // scrolling (for example when the Home padding settles after returning from an app).
+                // Sync once after child layout completes instead of polling before every frame.
+                GlassRefit.LayoutAction action = glassRefit.onLayoutCompleted(appGridVisible(), grid.hasFocus());
+                if (action == GlassRefit.LayoutAction.HIDE) hideGlass();
+                else if (action == GlassRefit.LayoutAction.SCHEDULE) grid.post(glassRefitRunnable);
             }
         });
         ((GridLayoutManager) grid.getLayoutManager()).setSpanSizeLookup(new GridLayoutManager.SpanSizeLookup() {
@@ -645,16 +679,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             updateHomeClip();
             // Cold start or column count > 4: the first focus can run before the grid has its final width or
             // padding, leaving the glass at the XML design size until a key is pressed.
-            grid.post(this::refitGlass);
-        });
-
-        // A child can move during a RecyclerView layout without the grid itself resizing or
-        // scrolling (for example when the Home padding settles after returning from an app).
-        // Check after child layout, before drawing, so an unchanged focus cannot leave stale glass.
-        grid.getViewTreeObserver().addOnPreDrawListener(() -> {
-            if (!appGridVisible() || !grid.hasFocus()) hideGlass();
-            else if (glassShown) refitGlass();
-            return true;
+            scheduleGlassRefit();
         });
 
         // Keep the glass glued to its tile while the grid scrolls.
@@ -731,6 +756,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         iconOnlyButtons = cfg.iconOnlyButtons;
         topMenu = cfg.topMenu;
         wifiIconOnly = iconOnlyButtons && cfg.wifiLabelWidth <= 0;
+        networkPillConfig = new NetworkPillModel.Config(
+                networkPillEnabled, vpnActiveOnly, vpnLocationEnabled, !vpnApp.isEmpty(),
+                refinedHome, wifiIconOnly, festive,
+                R.drawable.ic_wifi, R.drawable.ic_ethernet, R.drawable.ic_lock,
+                getString(R.string.wifi), getString(R.string.ethernet), getString(R.string.offline),
+                getString(R.string.vpn), getString(R.string.vpn_off));
         if (vpnLocationEnabled) btnWifi.setMaxWidth(Math.round(240 * density));
         if (cfg.wifiStatusColor) {
             wifiPlainTint = btnWifi.getCompoundDrawableTintList();
@@ -803,7 +834,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                         .setInterpolator(new android.view.animation.DecelerateInterpolator(1.5f)).start());
             }
         }
-        if (festive) applyFestiveSkin((TextView) btnInputs, (TextView) btnSettings);
+        if (festive) applyFestiveSkin((TextView) btnInputs, (TextView) btnSettings, cfg);
 
         // Hide the glass when focus leaves the tiles.
         getWindow().getDecorView().getViewTreeObserver().addOnGlobalFocusChangeListener((oldF, newF) -> {
@@ -950,6 +981,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         }
         updateClockVisibility();
         tileRefresh.onStart();
+        Uri animatorScaleUri = Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE);
+        if (animatorScaleUri != null && !animatorScaleRegistered) {
+            getContentResolver().registerContentObserver(animatorScaleUri, false, animatorScaleObserver);
+            animatorScaleRegistered = true;
+        }
     }
 
     @Override
@@ -967,6 +1003,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             recreate();
             return;
         }
+        refreshMotionState();
         restartIdleClock();
         promptsPaused = false;
         if (grid.getAdapter() == null) grid.setAdapter(adapter);   // dropped by onTrimMemory
@@ -1012,7 +1049,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (festive && diya != null) {
             diya.start();
             LocalDate today = LocalDate.now();
-            if (!reducedMotion && !today.equals(lastPetalShower)) {
+            if (Motion.allowsAnimations(this, config) && !today.equals(lastPetalShower)) {
                 lastPetalShower = today;
                 handler.postDelayed(this::playPetalShower, 450);
             }
@@ -1219,6 +1256,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         handler.removeCallbacks(clockCheck);
         stopped = true;
         tileRefresh.onStop();
+        if (animatorScaleRegistered) {
+            getContentResolver().unregisterContentObserver(animatorScaleObserver);
+            animatorScaleRegistered = false;
+        }
     }
 
     /**
@@ -1259,6 +1300,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     protected void onDestroy() {
         super.onDestroy();
         if (adapter != null) adapter.shutdown();
+        networkPill.close();
+        networkExecutor.shutdownNow();
         if (recommendations != null) recommendations.close();
         if (sceneLibre != null) sceneLibre.onClose();
         if (homeWeather != null) homeWeather.close();
@@ -1689,7 +1732,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (openPopup != null) openPopup.dismiss();
         libraryFocusPending = false;
         libraryFromTopBar = false;
-        appLibrary = new AppLibraryDialog(this, animations, reducedMotion, appLibrarySelection, adapter::containsPackage, () -> reloadApps(false), () -> {
+        appLibrary = new AppLibraryDialog(this, config, animations, reducedMotion, appLibrarySelection, adapter::containsPackage, () -> reloadApps(false), () -> {
             appLibrary = null;
             openPopup = null;
             if (libraryFromTopBar) {
@@ -1764,10 +1807,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             springY.cancel();
             glass.setTranslationX(x);
             glass.setTranslationY(y);
-            if (animations && !reducedMotion) glass.animate().alpha(1f).setDuration(180).start();
+            if (Motion.allowsAnimations(this, config)) glass.animate().alpha(1f).setDuration(180).start();
             else glass.setAlpha(1f);
             glassShown = true;
-        } else if (!animations) {
+        } else if (!Motion.allowsAnimations(this, config)) {
             springX.cancel();
             springY.cancel();
             glass.setTranslationX(x);
@@ -1799,12 +1842,23 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         }
     }
 
+    private void scheduleGlassRefit() {
+        if (glassRefit.schedule()) {
+            grid.post(glassRefitRunnable);
+        }
+    }
+
     /** Refits the glass to the focused holder once the grid layout and tile dimensions settle. */
     private void refitGlass() {
-        if (isDestroyed() || !appGridVisible() || adapter.appCount() == 0 || libraryFocusPending) return;
+        if (isDestroyed()) return;
+        if (!appGridVisible() || !grid.hasFocus()) {
+            hideGlass();
+            return;
+        }
+        if (adapter.appCount() == 0 || libraryFocusPending) return;
         int pos = Math.max(0, Math.min(lastFocused, adapter.appCount() - 1));
         RecyclerView.ViewHolder vh = grid.findViewHolderForAdapterPosition(pos);
-        View card = vh == null ? null : vh.itemView.findViewById(R.id.card);
+        View card = vh instanceof AppAdapter.Holder ? ((AppAdapter.Holder) vh).card : null;
         if (card == null || card.getWidth() <= 0 || !card.isFocused()) return;
         float pad = 6f * density;
         float scale = adapter.focusScale();
@@ -1817,9 +1871,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 - (advancedEffects ? 4f * density : 0f);
         // Compare the destination, not the animated position: the spring must remain free to
         // glide between tiles, while layout moves of the same-sized tile still retarget it.
-        if (!glassShown || card.getWidth() != glassCardW || glass.getWidth() != w || glass.getHeight() != h) {
-            onTileFocused(pos, card);
-        } else if (Math.abs(x - glassTargetX) > 0.5f || Math.abs(y - glassTargetY) > 0.5f) {
+        if (GlassRefit.needsRefit(glassShown, card.getWidth(), glassCardW,
+                glass.getWidth(), glass.getHeight(), w, h,
+                glassTargetX, glassTargetY, x, y)) {
             onTileFocused(pos, card);
         }
     }
@@ -2199,6 +2253,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     private void hideGlass() {
         glassShown = false;
+        glassRefit.cancel();
+        if (grid != null) grid.removeCallbacks(glassRefitRunnable);
         // Cancel even if already marked hidden: a reload can clear that flag while an
         // earlier fade-in still owns alpha. Never let a dock outline linger over posters.
         glass.animate().cancel();
@@ -2425,11 +2481,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         block.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> alignControls.run());
         buttons.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> alignControls.run());
         // Protect the small header and app labels without darkening the whole wallpaper.
-        View headerShade = new View(this);
-        headerShade.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        headerShade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xAA000000, 0x66000000, 0x00000000}));
-        root.addView(headerShade, 1, new FrameLayout.LayoutParams(-1, Math.round(140 * density), Gravity.TOP));
+        ensureHeaderShade();
         View footerShade = new View(this);
         footerShade.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         footerShade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
@@ -2472,6 +2524,19 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             if (key == KeyEvent.KEYCODE_DPAD_DOWN) { pageButton.performClick(); return true; }
             return key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT;
         });
+    }
+
+    /** Attaches a single shared top gradient scrim behind the header so bright wallpapers stay readable. */
+    private void ensureHeaderShade() {
+        if (headerShade != null) return;
+        headerShade = new View(this);
+        headerShade.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        headerShade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                WallpaperScrim.HEADER_SHADE_COLORS));
+        root.addView(headerShade, 1, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Math.round(WallpaperScrim.HEADER_SHADE_HEIGHT_DP * density),
+                Gravity.TOP));
     }
 
     private void showNextHomePage() {
@@ -2921,17 +2986,26 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         root.invalidate();   // a resume that changes nothing on screen still draws once, so the refresh runs
     }
 
-    /** Shows the Wi-Fi network name on the button when we can read it, otherwise the connection type. */
+    /** Queues an off-UI-thread network snapshot refresh for the network pill. */
     private void updateWifiLabel() {
-        String text = getString(R.string.wifi);
-        boolean vpn = false, online = false;
-        int icon = R.drawable.ic_wifi;
-        // The diya's flame: 0 is out (offline), 1 to 4 follow the Wi-Fi signal, Ethernet burns steady at 4.
+        if (isDestroyed()) return;
+        networkPill.requestRefresh();
+    }
+
+    /** Refits the network pill from the cached snapshot without running binder IPC. */
+    private void refitWifiPill() {
+        if (isDestroyed()) return;
+        renderWifiPill(networkPill.lastSnapshot(), true);
+    }
+
+    /** Queries ConnectivityManager and WifiManager off the UI thread. */
+    private NetworkPillModel.Snapshot queryNetworkSnapshot() {
+        boolean vpn = false, online = false, wifi = false, ethernet = false;
         int flame = 0;
         boolean steady = false;
+        String ssid = "";
         try {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-            boolean wifi = false, ethernet = false;
             // All networks, not just the active one: with a VPN up the active network is the VPN itself.
             for (Network net : cm != null ? cm.getAllNetworks() : new Network[0]) {
                 NetworkCapabilities caps = cm.getNetworkCapabilities(net);
@@ -2946,82 +3020,88 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) wifi = true;
             }
             if (!online) {
-                text = getString(R.string.offline);
                 vpn = false;
             } else if (ethernet) {
-                text = getString(R.string.ethernet);
-                icon = R.drawable.ic_ethernet;
                 flame = 4;
                 steady = true;
             } else if (wifi) {
                 WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
                 WifiInfo info = wm != null ? wm.getConnectionInfo() : null;
-                String ssid = info != null ? info.getSSID() : null;
                 flame = info != null ? Math.max(1, Math.min(4, WifiManager.calculateSignalLevel(info.getRssi(), 5))) : 3;
-                if (ssid != null) {
-                    ssid = ssid.replace("\"", "").trim();
-                    if (!ssid.isEmpty() && !ssid.contains("unknown") && !ssid.equals("0x")) text = ssid;
-                }
+                ssid = NetworkPillModel.cleanSsid(info != null ? info.getSSID() : null);
             }
         } catch (Exception ignored) {
         }
-        if (vpnActiveOnly && vpn) icon = R.drawable.ic_lock;
-        btnWifi.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0);
-        String vpnCountry = vpn && vpnLocationEnabled ? VpnNotifications.country() : "";
-        String vpnLabel = getString(R.string.vpn) + (vpnCountry.isEmpty() ? "" : " · " + vpnCountry);
-        boolean pillVisible = VpnCountry.visible(networkPillEnabled, vpnActiveOnly, vpn);
-        if (!pillVisible && btnWifi.hasFocus()) findViewById(R.id.btnSettings).requestFocus();
-        btnWifi.setVisibility(pillVisible ? View.VISIBLE : View.GONE);
-        boolean vpnDown = !vpnActiveOnly && !vpn && online && !vpnApp.isEmpty();
-        if (refinedHome) {
-            btnWifi.setText(vpn ? vpnLabel : getString(vpnDown ? R.string.vpn_off : R.string.wifi));
-            if (!online) btnWifi.setText(text);
-            HomeAppearance.control(btnWifi, false);
-        } else if (vpn || vpnDown) {
-            // Network name, then the green lock-and-VPN (or red "VPN off") capsule drawn in place of the word.
-            String badge = vpn ? vpnLabel : getString(R.string.vpn_off);
-            VpnBadge span = new VpnBadge(vpn ? getDrawable(R.drawable.ic_lock) : null, density);
-            // The pill has a maximum width and ellipsizes at the end, which would cut the badge off after
-            // a long network name, so shorten the name to whatever room the badge leaves. The Wi-Fi icon and its
-            // gap are counted by hand: until the pill has a resolved layout direction (the first call, from
-            // onResume, runs before that) getTotalPaddingStart/End leave the compound drawables out, which
-            // left the name about 31dp too much room and the badge cut off.
-            TextPaint paint = btnWifi.getPaint();
-            Drawable[] compound = btnWifi.getCompoundDrawablesRelative();
-            int iconRoom = compound[0] != null ? compound[0].getIntrinsicWidth() + btnWifi.getCompoundDrawablePadding() : 0;
-            float room = btnWifi.getMaxWidth() - btnWifi.getPaddingStart() - btnWifi.getPaddingEnd() - iconRoom
-                    - span.getSize(paint, badge, 0, badge.length(), null) - paint.measureText(" ") - 2 * density;
-            String name = TextUtils.ellipsize(text, paint, Math.max(0, room), TextUtils.TruncateAt.END).toString();
-            // A long badge ("VPN отключён") can leave room for a stub like "MT…", which says nothing and, after
-            // rounding, can push the badge itself out of the pill. Show the badge alone then. On Ethernet the
-            // icon already names the link, and "Ethernet" cut to "Ethe…" or not depended on the font size (#961),
-            // so Ethernet always shows the icon and the badge alone.
-            // The space stays even then: a line holding only the span gets no font metrics and collapses.
-            boolean stub = name.length() < text.length() && name.length() < 5;
-            text = stub || icon == R.drawable.ic_ethernet ? "" : name;
-            SpannableString label = new SpannableString(text + " " + badge);
-            label.setSpan(span, text.length() + 1, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            if (!TextUtils.equals(btnWifi.getText(), label)) btnWifi.setText(label);
-        } else if (!TextUtils.equals(btnWifi.getText(), text)) {
-            btnWifi.setText(text);
+        return new NetworkPillModel.Snapshot(online, ethernet, wifi, vpn, ssid, flame, steady);
+    }
+
+    /** Renders the network pill on the UI thread, applying only properties that changed. */
+    private void renderWifiPill(NetworkPillModel.Snapshot snapshot, boolean layoutChanged) {
+        if (isDestroyed() || snapshot == null || networkPillConfig == null) return;
+        String vpnCountry = snapshot.vpn && vpnLocationEnabled ? VpnNotifications.country() : "";
+        NetworkPillModel.State state = NetworkPillModel.compute(snapshot, vpnCountry, networkPillConfig);
+        NetworkPillModel.Diff diff = NetworkPillModel.diff(lastPillState, state);
+        lastPillState = state;
+
+        if (diff.visibilityChanged) {
+            if (!state.visible && btnWifi.hasFocus()) findViewById(R.id.btnSettings).requestFocus();
+            int targetVisibility = state.visible ? View.VISIBLE : View.GONE;
+            if (btnWifi.getVisibility() != targetVisibility) btnWifi.setVisibility(targetVisibility);
         }
-        if (wifiIconOnly && !(vpn && vpnLocationEnabled)) {
-            btnWifi.setContentDescription(btnWifi.getText());
-            btnWifi.setText(null);
-        }
+
         if (festive && diya != null) {
-            if (online && flame == 0) flame = 3;   // online some other way (cellular, USB tethering)
-            diya.setSteady(steady);
-            diya.setFlame(flame);
+            if (diff.flameChanged) {
+                diya.setSteady(state.steady);
+                diya.setFlame(state.flame);
+            }
         } else {
-            if (icon != wifiIcon) {
-                wifiIcon = icon;
-                btnWifi.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0);
+            if (state.iconRes != wifiIcon) {
+                wifiIcon = state.iconRes;
+                btnWifi.setCompoundDrawablesRelativeWithIntrinsicBounds(state.iconRes, 0, 0, 0);
             }
-            ColorStateList tint = online ? wifiOnlineTint : wifiPlainTint;
-            if (wifiOnlineTint != null && btnWifi.getCompoundDrawableTintList() != tint) {
-                btnWifi.setCompoundDrawableTintList(tint);
+            if (diff.tintChanged && wifiOnlineTint != null) {
+                ColorStateList tint = state.online ? wifiOnlineTint : wifiPlainTint;
+                if (btnWifi.getCompoundDrawableTintList() != tint) {
+                    btnWifi.setCompoundDrawableTintList(tint);
+                }
             }
+        }
+
+        if (state.iconOnly) {
+            if (diff.contentDescriptionChanged
+                    && !TextUtils.equals(btnWifi.getContentDescription(), state.contentDescription)) {
+                btnWifi.setContentDescription(state.contentDescription);
+            }
+            if (!TextUtils.isEmpty(btnWifi.getText())) btnWifi.setText(null);
+        } else if (state.needsBadge) {
+            if (diff.textChanged || diff.iconChanged || layoutChanged) {
+                // Network name, then the green lock-and-VPN (or red "VPN off") capsule drawn in place of the word.
+                VpnBadge span = new VpnBadge(state.vpn ? getDrawable(R.drawable.ic_lock) : null, density);
+                // The pill has a maximum width and ellipsizes at the end, which would cut the badge off after
+                // a long network name, so shorten the name to whatever room the badge leaves. The Wi-Fi icon and its
+                // gap are counted by hand: until the pill has a resolved layout direction (the first call, from
+                // onResume, runs before that) getTotalPaddingStart/End leave the compound drawables out, which
+                // left the name about 31dp too much room and the badge cut off.
+                TextPaint paint = btnWifi.getPaint();
+                Drawable[] compound = btnWifi.getCompoundDrawablesRelative();
+                int iconRoom = compound[0] != null ? compound[0].getIntrinsicWidth() + btnWifi.getCompoundDrawablePadding() : 0;
+                float room = btnWifi.getMaxWidth() - btnWifi.getPaddingStart() - btnWifi.getPaddingEnd() - iconRoom
+                        - span.getSize(paint, state.badgeText, 0, state.badgeText.length(), null)
+                        - paint.measureText(" ") - 2 * density;
+                String name = TextUtils.ellipsize(state.baseText, paint, Math.max(0, room), TextUtils.TruncateAt.END).toString();
+                // A long badge ("VPN отключён") can leave room for a stub like "MT…", which says nothing and, after
+                // rounding, can push the badge itself out of the pill. Show the badge alone then. On Ethernet the
+                // icon already names the link, and "Ethernet" cut to "Ethe…" or not depended on the font size (#961),
+                // so Ethernet always shows the icon and the badge alone.
+                // The space stays even then: a line holding only the span gets no font metrics and collapses.
+                boolean stub = name.length() < state.baseText.length() && name.length() < 5;
+                String prefix = stub || state.ethernetIcon ? "" : name;
+                SpannableString label = new SpannableString(prefix + " " + state.badgeText);
+                label.setSpan(span, prefix.length() + 1, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (!TextUtils.equals(btnWifi.getText(), label)) btnWifi.setText(label);
+            }
+        } else if (diff.textChanged && !TextUtils.equals(btnWifi.getText(), state.displayText)) {
+            btnWifi.setText(state.displayText);
         }
     }
 
@@ -3058,18 +3138,39 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      * Swaps the pill icons for the festival's: a bell for Inputs that swings when focused, a diya for the
      * network whose flame follows the connection, and a marigold for Settings that turns when focused.
      */
-    private void applyFestiveSkin(TextView inputs, TextView settings) {
+    private void applyFestiveSkin(TextView inputs, TextView settings, Config cfg) {
         bell = new BellDrawable(density);
         marigold = new MarigoldDrawable(density);
         diya = new DiyaDrawable(density);
-        bell.setReducedMotion(reducedMotion);
-        marigold.setReducedMotion(reducedMotion);
-        diya.setReducedMotion(reducedMotion);
+        boolean festiveReduced = !Motion.allowsAnimations(this, cfg);
+        bell.setReducedMotion(festiveReduced);
+        marigold.setReducedMotion(festiveReduced);
+        diya.setReducedMotion(festiveReduced);
         setFestiveIcon(inputs, bell);
         setFestiveIcon(btnWifi, diya);
         setFestiveIcon(settings, marigold);
         addFocusAction(inputs, bell::ring);
         addFocusAction(settings, marigold::turn);
+    }
+
+    /** Refreshes motion state from system animator scale and config on resume and live setting changes. */
+    private void refreshMotionState() {
+        boolean allow = Motion.allowsAnimations(this, config);
+        animations = allow;
+        advancedEffects = allow && config != null && config.advancedEffects;
+        reducedMotion = Motion.isReduced(this, config);
+        boolean festiveReduced = !allow;
+        if (bell != null) bell.setReducedMotion(festiveReduced);
+        if (marigold != null) marigold.setReducedMotion(festiveReduced);
+        if (diya != null) diya.setReducedMotion(festiveReduced);
+        if (!allow) {
+            if (springX != null) springX.cancel();
+            if (springY != null) springY.cancel();
+            if (glass != null && glassShown) {
+                glass.setTranslationX(glassTargetX);
+                glass.setTranslationY(glassTargetY);
+            }
+        }
     }
 
     private static void setFestiveIcon(TextView pill, Drawable icon) {
@@ -3088,7 +3189,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     private void playPetalShower() {
-        if (isFinishing() || isDestroyed()) return;
+        if (isFinishing() || isDestroyed() || !Motion.allowsAnimations(this, config)) return;
         PetalShowerView shower = new PetalShowerView(this);
         root.addView(shower, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));

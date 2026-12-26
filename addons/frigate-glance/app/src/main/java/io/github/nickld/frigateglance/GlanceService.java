@@ -472,9 +472,13 @@ public class GlanceService extends Service {
         setStatus("MQTT " + (mqttUp ? "connected" : "not connected") + " · Frigate " + (frigateUp ? "ok" : "not reached") + overlay);
     }
 
+    // Only update the existing foreground notification when posting is permitted.
+    @android.annotation.SuppressLint("NotificationPermission")
     private void setStatus(String s) {
         status = s;
         NotificationManager nm = getSystemService(NotificationManager.class);
+        if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
         if (nm != null) nm.notify(NOTIFICATION_ID, notification());
     }
 

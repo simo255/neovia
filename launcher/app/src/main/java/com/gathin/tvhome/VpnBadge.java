@@ -9,16 +9,16 @@ import android.text.style.ReplacementSpan;
 import androidx.annotation.NonNull;
 
 /**
- * The green "VPN" capsule drawn inside the network pill while a VPN is up: a lock and the word VPN, dark on
+ * The green "VPN" capsule drawn inside the network pill while a VPN is up: a lock and the word VPN, white on
  * green, so it reads on both the frosted and the focused (white) pill. With a VPN app configured and no VPN
  * up, the same capsule turns red, without the lock, so a dropped VPN is noticed.
  */
 final class VpnBadge extends ReplacementSpan {
 
-    private static final int GREEN = 0xFF30D158;
-    private static final int INK = 0xFF06290F;
-    private static final int RED = 0xFFFF453A;
-    private static final int INK_OFF = 0xFFFFFFFF;
+    static final int GREEN = 0xFF1A7F37;
+    static final int INK = 0xFFFFFFFF;
+    static final int RED = 0xFFC62828;
+    static final int INK_OFF = 0xFFFFFFFF;
 
     private final Drawable lock;
     private final float density;

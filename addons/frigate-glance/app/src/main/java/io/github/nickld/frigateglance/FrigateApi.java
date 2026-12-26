@@ -38,6 +38,8 @@ public final class FrigateApi {
     }
 
     private static final int TIMEOUT_MS = 10_000;
+    static final int MAX_CONFIG_BYTES = 4 * 1024 * 1024;
+    static final int MAX_SNAPSHOT_BYTES = 10 * 1024 * 1024;
 
     private final String baseUrl, user, password;
     private final PinListener pinListener;
@@ -54,14 +56,14 @@ public final class FrigateApi {
 
     public JSONObject config() throws IOException {
         try {
-            return new JSONObject(new String(get("/api/config"), StandardCharsets.UTF_8));
+            return new JSONObject(new String(get("/api/config", MAX_CONFIG_BYTES), StandardCharsets.UTF_8));
         } catch (JSONException e) {
             throw new IOException("Frigate sent an unreadable config: " + e.getMessage(), e);
         }
     }
 
     public byte[] latestJpeg(String camera, int height) throws IOException {
-        return get("/api/" + URLEncoder.encode(camera, "UTF-8") + "/latest.jpg?h=" + height);
+        return get("/api/" + URLEncoder.encode(camera, "UTF-8") + "/latest.jpg?h=" + height, MAX_SNAPSHOT_BYTES);
     }
 
     /** camera name to {width, height} of its detect stream; boxes in events are in these pixels. */
@@ -111,7 +113,7 @@ public final class FrigateApi {
         return null;
     }
 
-    private byte[] get(String path) throws IOException {
+    private byte[] get(String path, int maxBytes) throws IOException {
         if (!user.isEmpty() && token == null) login();
         HttpURLConnection c = open(path);
         int code = c.getResponseCode();
@@ -125,8 +127,14 @@ public final class FrigateApi {
             c.disconnect();
             throw new IOException("Frigate answered HTTP " + code + " for " + path.replaceFirst("\\?.*", ""));
         }
+        long contentLength = c.getContentLengthLong();
+        if (contentLength > maxBytes) {
+            c.disconnect();
+            throw new IOException("Frigate response too large (" + contentLength + " bytes, limit " + maxBytes
+                    + ") for " + path.replaceFirst("\\?.*", ""));
+        }
         try (InputStream in = c.getInputStream()) {
-            return readAll(in);
+            return readAll(in, maxBytes);
         } finally {
             c.disconnect();
         }
@@ -223,10 +231,18 @@ public final class FrigateApi {
         }
     }
 
-    private static byte[] readAll(InputStream in) throws IOException {
+    static byte[] readAll(InputStream in, int maxBytes) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[16384];
-        for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+        long total = 0;
+        for (int n; (n = in.read(buf)) >= 0; ) {
+            if (n == 0) continue;
+            total += n;
+            if (total > maxBytes) {
+                throw new IOException("Frigate response exceeded " + maxBytes + " bytes");
+            }
+            out.write(buf, 0, n);
+        }
         return out.toByteArray();
     }
 }

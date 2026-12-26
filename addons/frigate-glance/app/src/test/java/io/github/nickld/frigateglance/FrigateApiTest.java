@@ -6,7 +6,14 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -113,5 +120,118 @@ public class FrigateApiTest {
         assertEquals("JPEG", new String(api.latestJpeg("frontdoooor", 360), StandardCharsets.UTF_8));
         assertEquals("h=360", query[0]);
         assertEquals(0, logins.get());
+    }
+
+    @Test
+    public void readAllAllowsExactLimitAndRejectsOneByteOver() throws Exception {
+        byte[] exact = new byte[1024];
+        assertEquals(1024, FrigateApi.readAll(new ByteArrayInputStream(exact), 1024).length);
+        try {
+            FrigateApi.readAll(new ByteArrayInputStream(new byte[1025]), 1024);
+            fail("expected IOException");
+        } catch (IOException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("exceeded"));
+        }
+    }
+
+    @Test
+    public void rejectsOversizedContentLengthSnapshot() throws Exception {
+        long seventyMiB = 70L * 1024 * 1024;
+        try (ServerSocket raw = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread responder = new Thread(() -> {
+                try (Socket s = raw.accept()) {
+                    drainRequestHeaders(s);
+                    OutputStream out = s.getOutputStream();
+                    String header = "HTTP/1.1 200 OK\r\nContent-Length: " + seventyMiB + "\r\nConnection: close\r\n\r\n";
+                    out.write(header.getBytes(StandardCharsets.ISO_8859_1));
+                    out.flush();
+                } catch (IOException ignored) {
+                    // client disconnected after rejecting Content-Length
+                }
+            }, "test-http-cl");
+            responder.setDaemon(true);
+            responder.start();
+
+            FrigateApi api = new FrigateApi("http://127.0.0.1:" + raw.getLocalPort(), "", "", "", pin -> {});
+            try {
+                api.latestJpeg("cam", 360);
+                fail("expected IOException");
+            } catch (IOException e) {
+                assertTrue(e.getMessage(), e.getMessage().contains("too large"));
+            }
+            responder.join(2000);
+        }
+    }
+
+    @Test
+    public void rejectsOversizedStreamingSnapshotWithoutContentLength() throws Exception {
+        long seventyMiB = 70L * 1024 * 1024;
+        try (ServerSocket raw = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread responder = new Thread(() -> {
+                try (Socket s = raw.accept()) {
+                    drainRequestHeaders(s);
+                    OutputStream out = s.getOutputStream();
+                    out.write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                    byte[] chunk = new byte[64 * 1024];
+                    for (long sent = 0; sent < seventyMiB; sent += chunk.length) {
+                        out.write(chunk);
+                    }
+                    out.flush();
+                } catch (IOException ignored) {
+                    // expected once client closes connection after hitting MAX_SNAPSHOT_BYTES
+                }
+            }, "test-http-stream");
+            responder.setDaemon(true);
+            responder.start();
+
+            FrigateApi api = new FrigateApi("http://127.0.0.1:" + raw.getLocalPort(), "", "", "", pin -> {});
+            try {
+                api.latestJpeg("cam", 360);
+                fail("expected IOException");
+            } catch (IOException e) {
+                assertTrue(e.getMessage(), e.getMessage().contains("exceeded"));
+            }
+            responder.join(2000);
+        }
+    }
+
+    @Test
+    public void rejectsOversizedConfigResponse() throws Exception {
+        long overConfigLimit = FrigateApi.MAX_CONFIG_BYTES + 65536L;
+        try (ServerSocket raw = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread responder = new Thread(() -> {
+                try (Socket s = raw.accept()) {
+                    drainRequestHeaders(s);
+                    OutputStream out = s.getOutputStream();
+                    out.write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                    byte[] chunk = new byte[64 * 1024];
+                    for (long sent = 0; sent < overConfigLimit; sent += chunk.length) {
+                        out.write(chunk);
+                    }
+                    out.flush();
+                } catch (IOException ignored) {
+                    // expected once client closes connection after hitting MAX_CONFIG_BYTES
+                }
+            }, "test-http-config");
+            responder.setDaemon(true);
+            responder.start();
+
+            FrigateApi api = new FrigateApi("http://127.0.0.1:" + raw.getLocalPort(), "", "", "", pin -> {});
+            try {
+                api.config();
+                fail("expected IOException");
+            } catch (IOException e) {
+                assertTrue(e.getMessage(), e.getMessage().contains("exceeded"));
+            }
+            responder.join(2000);
+        }
+    }
+
+    private static void drainRequestHeaders(Socket s) throws IOException {
+        BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.ISO_8859_1));
+        String line;
+        while ((line = in.readLine()) != null && !line.isEmpty()) {
+            // consume request headers
+        }
     }
 }

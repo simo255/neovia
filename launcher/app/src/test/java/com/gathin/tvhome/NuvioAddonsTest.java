@@ -10,10 +10,32 @@ import static org.junit.Assert.*;
 public class NuvioAddonsTest {
     @Test public void canonicalizesAndRejectsUnsafeAddonUrls() {
         assertEquals("https://example.com/addon/", NuvioAddons.canonicalBase("https://example.com/addon/manifest.json"));
+        assertEquals("https://example.com/addon/", NuvioAddons.canonicalBase("https://example.com:443/addon/manifest.json"));
         assertEquals("https://example.com/", NuvioAddons.canonicalBase("https://example.com"));
         assertEquals("", NuvioAddons.canonicalBase("http://example.com/manifest.json"));
         assertEquals("", NuvioAddons.canonicalBase("https://user:pass@example.com/manifest.json"));
         assertEquals("", NuvioAddons.canonicalBase("https://example.com/manifest.json?token=x"));
+        assertEquals("", NuvioAddons.canonicalBase("https://example.com:8443/manifest.json"));
+    }
+
+    @Test public void rejectsLoopbackLinkLocalPrivateAndUlaAddonsFromSupabase() throws Exception {
+        String[] probes = {
+                "https://127.0.0.1:8443/manifest.json",
+                "https://[::1]:8443/manifest.json",
+                "https://169.254.169.254/latest/meta-data/",
+                "https://192.168.1.1:8443/manifest.json",
+                "https://10.0.0.1/manifest.json",
+                "https://[fc00::1]/manifest.json",
+                "https://100.64.0.1/manifest.json",
+                "https://localhost/manifest.json",
+                "https://example.com:8443/manifest.json"
+        };
+        JSONArray rows = new JSONArray();
+        for (String probe : probes) {
+            assertEquals(probe, "", NuvioAddons.canonicalBase(probe));
+            rows.put(new JSONObject().put("url", probe).put("enabled", true));
+        }
+        assertTrue(NuvioAddons.fromSupabase(rows).isEmpty());
     }
 
     @Test public void skipsCinemetaAndDisabledAddons() throws Exception {

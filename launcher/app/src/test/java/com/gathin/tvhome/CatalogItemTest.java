@@ -76,4 +76,27 @@ public class CatalogItemTest {
         assertEquals("", item.genres); assertEquals("", item.poster);
         assertEquals("", new CatalogItem(item.json()).rating);
     }
+
+    @Test public void remoteCatalogRejectsContentAndNonPublicPosterUrisWhileLocalTvKeepsContentUri() throws Exception {
+        for (String unsafePoster : new String[]{
+                "content://android.media.tv/preview_program/1",
+                "content://com.example.secret/file",
+                "file:///etc/hosts",
+                "http://example.test/poster.jpg",
+                "https://127.0.0.1:8443/poster.jpg",
+                "https://192.168.1.1/poster.jpg",
+                "https://169.254.169.254/latest/meta-data/"}) {
+            JSONArray input = new JSONArray().put(movie("tt123").put("poster", unsafePoster));
+            List<CatalogItem> parsed = CatalogItem.parse(input, "movie", false, Collections.emptySet());
+            assertEquals(1, parsed.size());
+            assertEquals(unsafePoster, "", parsed.get(0).poster);
+        }
+
+        CatalogItem localTv = new CatalogItem(new JSONObject()
+                .put("id", "tv:preview:com.example.tv:1")
+                .put("type", "tv")
+                .put("name", "Live Channel")
+                .put("poster", "content://android.media.tv/preview_program/1"));
+        assertEquals("content://android.media.tv/preview_program/1", localTv.poster);
+    }
 }

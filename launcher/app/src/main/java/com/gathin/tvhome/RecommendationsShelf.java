@@ -889,7 +889,11 @@ final class RecommendationsShelf {
             int width = dp("tv".equals(title.type) ? 168 : refined ? (separatePage ? 156 : 128) : source == CatalogSource.CONTINUE ? 156 : 120);
             if (params.width != width) { params.width = width; holder.itemView.setLayoutParams(params); }
             holder.itemView.setContentDescription(title.name + " \u00B7 " + caption(title));
-            repository.poster(title.poster, holder.image);
+            if (source == CatalogSource.TV && "tv".equals(title.type)) {
+                repository.localPoster(title.poster, holder.image);
+            } else {
+                repository.poster(title.poster, holder.image);
+            }
         }
     }
     private final class Poster extends RecyclerView.ViewHolder {

@@ -2,6 +2,7 @@ package com.gathin.tvhome;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -16,7 +17,7 @@ final class CatalogItem {
         id = json.optString("id", json.optString("imdb_id"));
         type = json.optString("type"); name = json.optString("name");
         year = json.optString("year", json.optString("releaseInfo"));
-        poster = present(json, "poster");
+        poster = sanitizePoster(present(json, "poster"), type);
         description = present(json, "description");
         provider = json.optString("provider");
         released = present(json, "released"); rating = present(json, "imdbRating");
@@ -58,6 +59,16 @@ final class CatalogItem {
     private static String present(JSONObject json, String key) {
         String value = json.optString(key, "").trim();
         return value.equalsIgnoreCase("null") ? "" : value;
+    }
+
+    private static String sanitizePoster(String value, String type) {
+        if (value.isEmpty()) return "";
+        if ("tv".equals(type)) return value;
+        try {
+            return CatalogEndpoint.addonHttps(URI.create(value)) ? value : "";
+        } catch (Exception ignored) {
+            return "";
+        }
     }
 
     JSONObject json() throws Exception {

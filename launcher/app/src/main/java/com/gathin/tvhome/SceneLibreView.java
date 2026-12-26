@@ -1430,7 +1430,11 @@ final class SceneLibreView extends FrameLayout {
                 h.boundApp = null;
                 h.icon.setVisibility(GONE);
                 h.image.setVisibility(VISIBLE);
-                repository.poster(item.poster, h.image);
+                if (source == CatalogSource.TV && "tv".equals(item.type)) {
+                    repository.localPoster(item.poster, h.image);
+                } else {
+                    repository.poster(item.poster, h.image);
+                }
                 h.caption.setText(item.name);
                 h.caption.setVisibility(VISIBLE);
                 if (source == CatalogSource.CONTINUE) {

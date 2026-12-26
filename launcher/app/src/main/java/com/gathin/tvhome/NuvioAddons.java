@@ -32,7 +32,7 @@ final class NuvioAddons {
             while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
             String query = uri.getRawQuery();
             if (query != null && !query.isEmpty()) return "";
-            String host = uri.getRawAuthority();
+            String host = uri.getHost();
             if (host == null || host.isEmpty()) return "";
             return "https://" + host + path + "/";
         } catch (Exception ignored) {

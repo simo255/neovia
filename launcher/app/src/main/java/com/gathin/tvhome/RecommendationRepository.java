@@ -481,6 +481,7 @@ final class RecommendationRepository {
         for (int redirects = 0; redirects <= 2; redirects++) {
             URI uri = URI.create(address);
             if (!"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null) throw new Exception();
+            if (redirectPolicy == 0 && !CatalogEndpoint.publicAddonHttps(uri)) throw new Exception();
             if (redirectPolicy == 1 && !CatalogEndpoint.publicCinemeta(uri)) throw new Exception();
             if (redirectPolicy == 2 && !CatalogEndpoint.publicPoster(uri)) throw new Exception();
             HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
@@ -521,22 +522,32 @@ final class RecommendationRepository {
     }
 
     void poster(String address, ImageView view) {
-        artwork(address, view, posterWidth, posterHeight);
+        artwork(address, view, posterWidth, posterHeight, false, 1f, false);
+    }
+
+    void localPoster(String address, ImageView view) {
+        artwork(address, view, posterWidth, posterHeight, false, 1f, true);
     }
 
     void artwork(String address, ImageView view, int width, int height) {
-        artwork(address, view, width, height, false, 1f);
+        artwork(address, view, width, height, false, 1f, false);
     }
 
     void artwork(String address, ImageView view, int width, int height, boolean fade, float targetAlpha) {
+        artwork(address, view, width, height, fade, targetAlpha, false);
+    }
+
+    private void artwork(String address, ImageView view, int width, int height, boolean fade, float targetAlpha, boolean allowLocalContent) {
         if (closed) return;
+        String safeAddress = address == null ? "" : address;
+        if (!allowLocalContent && safeAddress.startsWith("content://")) safeAddress = "";
         PosterRequest previous = view.getTag() instanceof PosterRequest ? (PosterRequest) view.getTag() : null;
-        if (!address.isEmpty() && previous != null
-                && previous.reusable(address, posterGeneration, view.getDrawable() != null)) return;
-        PosterRequest request = new PosterRequest(address, posterGeneration);
+        if (!safeAddress.isEmpty() && previous != null
+                && previous.reusable(safeAddress, posterGeneration, view.getDrawable() != null)) return;
+        PosterRequest request = new PosterRequest(safeAddress, posterGeneration);
         view.setTag(request);
-        if (address.isEmpty()) { view.setImageDrawable(null); return; }
-        Bitmap ready = bitmaps.get(address);
+        if (safeAddress.isEmpty()) { view.setImageDrawable(null); return; }
+        Bitmap ready = bitmaps.get(safeAddress);
         if (ready != null) {
             view.animate().cancel();
             if (fade) {
@@ -549,10 +560,10 @@ final class RecommendationRepository {
             return;
         }
         if (!fade) view.setImageDrawable(null);
-        images.execute(() -> loadPoster(request, view, false, width, height, fade, targetAlpha));
+        images.execute(() -> loadPoster(request, view, false, width, height, fade, targetAlpha, allowLocalContent));
     }
 
-    private void loadPoster(PosterRequest request, ImageView view, boolean network, int width, int height, boolean fade, float targetAlpha) {
+    private void loadPoster(PosterRequest request, ImageView view, boolean network, int width, int height, boolean fade, float targetAlpha, boolean allowLocalContent) {
         String address = request.address;
         int generation = request.generation;
         try {
@@ -565,6 +576,7 @@ final class RecommendationRepository {
                 } catch (Exception invalidCache) { discardPoster(file); }
             } else {
                 if (address.startsWith("content://")) {
+                    if (!allowLocalContent) throw new Exception();
                     try (InputStream input = resolver.openInputStream(Uri.parse(address))) {
                         data = PosterData.read(input);
                     }
@@ -577,7 +589,7 @@ final class RecommendationRepository {
             if (bitmap == null) {
                 if (!network) {
                     discardPoster(file);
-                    downloads.execute(() -> loadPoster(request, view, true, width, height, fade, targetAlpha));
+                    downloads.execute(() -> loadPoster(request, view, true, width, height, fade, targetAlpha, allowLocalContent));
                 } else request.failed();
                 return;
             }

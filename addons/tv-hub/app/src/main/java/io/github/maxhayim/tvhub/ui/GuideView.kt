@@ -234,7 +234,7 @@ class GuideView(c: Context) : View(c) {
             rect.set(0f, y + gap, chanW - gap * 2, y + rowH - gap)
             fill.color = if (r == focusRow) Ui.SURFACE_2 else Ui.SURFACE
             canvas.drawRoundRect(rect, radius, radius, fill)
-            val logo = (context.applicationContext as TvHubApp).logos.bitmap(ch.logo, dp(36)) { invalidate() }
+            val logo = (context.applicationContext as TvHubApp).logos.bitmap(ch.logo, dp(36), ch.allowPrivateLogo) { invalidate() }
             var tx = dp(12).toFloat()
             if (ch.number != null) { canvas.drawText(ch.number, tx, y + rowH / 2 + dp(5), numP); tx += dp(40) }
             if (logo != null) {

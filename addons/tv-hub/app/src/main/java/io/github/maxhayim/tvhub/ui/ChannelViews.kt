@@ -47,7 +47,7 @@ class ChannelRow(c: Context) : LinearLayout(c) {
         number.text = ch.number ?: ""
         name.text = ch.name
         fav.visibility = if (isFav) View.VISIBLE else View.INVISIBLE
-        (context.applicationContext as TvHubApp).logos.load(ch.logo, logo, dp(44))
+        (context.applicationContext as TvHubApp).logos.load(ch.logo, logo, dp(44), ch.allowPrivateLogo)
         val cur = nn?.first
         val nx = nn?.second
         if (cur != null) {
@@ -113,7 +113,7 @@ class ChannelCard(c: Context) : LinearLayout(c) {
         sub.text = now?.title ?: if (ch.epgIds.isEmpty()) "Live" else ""
         initial.text = ch.name
         // The name stands in for the logo until one arrives, never behind it.
-        (context.applicationContext as TvHubApp).logos.load(ch.logo, logo, dp(85)) { has -> initial.visibility = if (has) View.INVISIBLE else View.VISIBLE }
+        (context.applicationContext as TvHubApp).logos.load(ch.logo, logo, dp(85), ch.allowPrivateLogo) { has -> initial.visibility = if (has) View.INVISIBLE else View.VISIBLE }
         contentDescription = ch.name
     }
 

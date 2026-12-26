@@ -29,7 +29,10 @@ object ChannelMerger {
             val b = byKey.getOrPut(key) { Builder(key, r) }
             val s = StreamRef(r.url, r.userAgent, r.referrer, r.sourceName)
             if (b.streams.none { it.url == s.url }) b.streams += s
-            if (b.logo == null) b.logo = r.logo
+            if (b.logo == null && r.logo != null) {
+                b.logo = r.logo
+                b.allowPrivateLogo = r.allowPrivateLogo
+            }
             if (b.number == null) b.number = r.number
             if (b.group == null) b.group = r.group
             if (tvg != null) b.epgIds += tvg
@@ -69,9 +72,10 @@ object ChannelMerger {
         val name = first.name
         var number = first.number
         var logo = first.logo
+        var allowPrivateLogo = first.logo != null && first.allowPrivateLogo
         var group = first.group
         val epgIds = LinkedHashSet<String>()
         val streams = ArrayList<StreamRef>()
-        fun build() = Channel(key, name, number, logo, group, epgIds.toList(), streams.toList())
+        fun build() = Channel(key, name, number, logo, group, epgIds.toList(), streams.toList(), allowPrivateLogo)
     }
 }

@@ -2,6 +2,8 @@ package io.github.maxhayim.tvhub.parse
 
 import io.github.maxhayim.tvhub.model.RawChannel
 import java.io.BufferedReader
+import java.net.URI
+import java.net.URISyntaxException
 
 /**
  * Reads M3U and M3U8 playlists (the extended IPTV form with #EXTINF attributes, and plain lists
@@ -81,8 +83,12 @@ object M3uParser {
     }
 
     fun isHttp(s: String): Boolean {
-        val l = s.lowercase()
-        return (l.startsWith("http://") || l.startsWith("https://")) && s.length > 8 && s.none { it == ' ' || it.code < 0x20 }
+        if (s.isEmpty() || s.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7f }) return false
+        val uri = try { URI(s) } catch (_: URISyntaxException) { return false }
+        val scheme = uri.scheme?.lowercase() ?: return false
+        if (scheme != "http" && scheme != "https") return false
+        if (uri.host.isNullOrBlank()) return false
+        return uri.port == -1 || uri.port in 1..65535
     }
 
     /** The comma that starts the title: the first one outside a quoted attribute value. */

@@ -58,7 +58,10 @@ class Repository(private val context: Context) {
         val all = db.sources()
         _sources.value = all
         val enabled = all.map { it.first }.filter { it.enabled && it.type != SourceType.APPS && it.type != SourceType.XMLTV }
-        val raw = db.streams(enabled.map { it.id }, enabled.associate { it.id to it.name })
+        val privateSources = enabled.filter { Http.isPrivateOrigin(it.url) }.map { it.id }.toSet()
+        val raw = db.streams(enabled.map { it.id }, enabled.associate { it.id to it.name }).map {
+            if (it.sourceId in privateSources) it.copy(allowPrivateLogo = true) else it
+        }
         _channels.value = ChannelMerger.merge(raw, prefs.mergeDuplicates, db.epgNames())
         _favorites.value = db.favorites()
         loaded = true
@@ -77,29 +80,33 @@ class Repository(private val context: Context) {
     private fun runRefresh() {
         val sources = db.sources().map { it.first }.filter { it.enabled }
         var errors = 0
-        val epgUrls = LinkedHashSet<String>()
+        val epgTargets = LinkedHashMap<String, Boolean>()
         for (s in sources) {
             if (s.type == SourceType.APPS) continue
             _refresh.value = RefreshState(true, "Reading ${s.name}…", errors)
             try {
                 val r = Providers.forType(s.type).load(s)
                 if (s.type != SourceType.XMLTV) db.replaceStreams(s.id, r.channels)
-                epgUrls += r.epgUrls.filter { it.isNotBlank() }
+                r.epgUrls.filter { it.isNotBlank() }.forEach { u ->
+                    epgTargets[u] = (epgTargets[u] == true) || allowPrivateForEpg(s, u)
+                }
                 db.setEpgUrls(s.id, r.epgUrls)
                 db.setStatus(s.id, SourceStatus(System.currentTimeMillis(), r.channels.size, r.skipped, null))
             } catch (e: Exception) {
                 errors++
                 Log.w("Source ${s.id} (${s.type}) failed", e)
                 // The previous channels stay, so a server that is down for a moment does not empty the guide.
-                epgUrls += db.epgUrls(s.id)
+                db.epgUrls(s.id).filter { it.isNotBlank() }.forEach { u ->
+                    epgTargets[u] = (epgTargets[u] == true) || allowPrivateForEpg(s, u)
+                }
                 val old = _sources.value.firstOrNull { it.first.id == s.id }?.second ?: SourceStatus()
                 db.setStatus(s.id, old.copy(error = e.message ?: "Could not read this source"))
             }
         }
         reload()
-        if (epgUrls.isNotEmpty()) {
+        if (epgTargets.isNotEmpty()) {
             _refresh.value = RefreshState(true, "Reading the guide…", errors)
-            errors += readGuides(epgUrls.toList(), sources)
+            errors += readGuides(epgTargets, sources)
         } else {
             db.replaceGuide { emptyMap() }
         }
@@ -110,7 +117,7 @@ class Repository(private val context: Context) {
     }
 
     /** Returns how many guides failed. A failed guide's errors land on the XMLTV source that named it, if any. */
-    private fun readGuides(urls: List<String>, sources: List<SourceConfig>): Int {
+    private fun readGuides(epgTargets: Map<String, Boolean>, sources: List<SourceConfig>): Int {
         val enabled = sources.filter { it.type != SourceType.APPS && it.type != SourceType.XMLTV }.map { it.id }
         val raw = db.streams(enabled, emptyMap())
         val wanted = raw.mapNotNull { it.tvgId?.trim()?.takeIf { s -> s.isNotEmpty() } }.toSet()
@@ -121,11 +128,11 @@ class Repository(private val context: Context) {
         var failed = 0
         val names = HashMap<String, String>()
         try { db.replaceGuide { insert ->
-            for (u in urls) {
+            for ((u, allowPrivate) in epgTargets) {
                 val xmltvSource = sources.firstOrNull { it.type == SourceType.XMLTV && it.url.trim() == u }
                 try {
                     val parser = XmltvParser(wanted, namesWithoutId, from, to)
-                    Http.open(u, 256L * 1024 * 1024).use { input ->
+                    Http.open(u, 256L * 1024 * 1024, allowPrivate = allowPrivate).use { input ->
                         val p = Xml.newPullParser()
                         p.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
                         p.setInput(input, null)
@@ -145,7 +152,7 @@ class Repository(private val context: Context) {
                 }
             }
             // Every guide failed: roll back and keep the last good one instead of an empty guide.
-            if (failed == urls.size) throw KeepOldGuide()
+            if (failed == epgTargets.size) throw KeepOldGuide()
             names
         } } catch (_: KeepOldGuide) {
             Log.i("No guide could be read; keeping the previous one")
@@ -205,4 +212,12 @@ class Repository(private val context: Context) {
     fun setMerge(on: Boolean) { prefs.mergeDuplicates = on; load() }
 
     private class KeepOldGuide : RuntimeException()
+
+    companion object {
+        internal fun allowPrivateForEpg(source: SourceConfig, epgUrl: String): Boolean = when (source.type) {
+            SourceType.XMLTV -> true
+            SourceType.M3U -> source.epgUrl.trim() == epgUrl.trim() || Http.isPrivateOrigin(source.url)
+            else -> Http.isPrivateOrigin(source.url)
+        }
+    }
 }

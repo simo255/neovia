@@ -28,38 +28,41 @@ class LogoLoader(context: Context) {
     private val main = Handler(Looper.getMainLooper())
 
     /** [shown] runs on the main thread with true once a logo is on the view, false if there is none. */
-    fun load(url: String?, view: ImageView, heightPx: Int, shown: (Boolean) -> Unit = {}) {
+    fun load(url: String?, view: ImageView, heightPx: Int, allowPrivate: Boolean = false, shown: (Boolean) -> Unit = {}) {
         view.setImageDrawable(null)
         view.tag = url
-        if (url == null || !M3uParser.isHttp(url) || synchronized(failed) { url in failed }) { shown(false); return }
-        mem.get(url)?.let { view.setImageBitmap(it); shown(true); return }
+        val key = url?.let { cacheKey(it, allowPrivate) }
+        if (url == null || key == null || !M3uParser.isHttp(url) || synchronized(failed) { key in failed }) { shown(false); return }
+        mem.get(key)?.let { view.setImageBitmap(it); shown(true); return }
         shown(false)
         pool.execute {
-            val bmp = runCatching { fetch(url, heightPx) }.getOrNull()
-            if (bmp == null) synchronized(failed) { failed += url } else mem.put(url, bmp)
+            val bmp = runCatching { fetch(url, heightPx, allowPrivate) }.getOrNull()
+            if (bmp == null) synchronized(failed) { failed += key } else mem.put(key, bmp)
             main.post { if (view.tag == url && bmp != null) { view.setImageBitmap(bmp); shown(true) } }
         }
     }
 
     /** For views that draw logos themselves: the bitmap if cached, else null and [ready] once it arrives. */
-    fun bitmap(url: String?, heightPx: Int, ready: () -> Unit): Bitmap? {
-        if (url == null || !M3uParser.isHttp(url) || synchronized(failed) { url in failed }) return null
-        mem.get(url)?.let { return it }
-        synchronized(pending) { if (!pending.add(url)) return null }
+    fun bitmap(url: String?, heightPx: Int, allowPrivate: Boolean = false, ready: () -> Unit): Bitmap? {
+        val key = url?.let { cacheKey(it, allowPrivate) }
+        if (url == null || key == null || !M3uParser.isHttp(url) || synchronized(failed) { key in failed }) return null
+        mem.get(key)?.let { return it }
+        synchronized(pending) { if (!pending.add(key)) return null }
         pool.execute {
-            val bmp = runCatching { fetch(url, heightPx) }.getOrNull()
-            if (bmp == null) synchronized(failed) { failed += url } else mem.put(url, bmp)
-            synchronized(pending) { pending -= url }
+            val bmp = runCatching { fetch(url, heightPx, allowPrivate) }.getOrNull()
+            if (bmp == null) synchronized(failed) { failed += key } else mem.put(key, bmp)
+            synchronized(pending) { pending -= key }
             if (bmp != null) main.post(ready)
         }
         return null
     }
     private val pending = HashSet<String>()
 
-    private fun fetch(url: String, heightPx: Int): Bitmap? {
+    private fun fetch(url: String, heightPx: Int, allowPrivate: Boolean): Bitmap? {
+        Http.validateUrl(url, allowPrivate)
         val f = File(dir, sha(url))
         val bytes = if (f.exists() && System.currentTimeMillis() - f.lastModified() < 7 * 86_400_000L) f.readBytes()
-        else Http.open(url, 1024 * 1024).use { it.readBytes() }.also { runCatching { f.writeBytes(it) } }
+        else Http.open(url, 1024 * 1024, allowPrivate = allowPrivate).use { it.readBytes() }.also { runCatching { f.writeBytes(it) } }
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
         if (o.outHeight <= 0) return null
@@ -67,6 +70,8 @@ class LogoLoader(context: Context) {
         while (o.outHeight / (sample * 2) >= heightPx) sample *= 2
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
     }
+
+    private fun cacheKey(url: String, allowPrivate: Boolean) = if (allowPrivate) "lan:$url" else "pub:$url"
 
     private fun sha(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 }

@@ -179,10 +179,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private boolean heroDotsShown = true;
     /** The artwork's opacity behind the cinematic shelf (config.xml cinematic_art); 0 leaves it out. */
     private float heroArtAlpha = 0.5f;
-    /** Softened artwork per app (HeroArt, about 5 KB each), made the first time its dock tile is focused. */
-    private final Map<String, Bitmap> heroArtCache = new HashMap<>();
     /** The app whose artwork heroArt shows, so focusing it again only fades it back in. */
     private String heroArtKey;
+    /** Neutral ambient fallback used on cold-start cache miss before the background sampler posts the exact colour. */
+    private static final int NEUTRAL_AMBIENT = TileColorMath.DEFAULT_VIVID;
     /** The focus glow's colour while the cinematic shelf tints it, 0 for plain white glass. */
     private int glassAccent;
     private int ambientColor = -1;
@@ -1385,7 +1385,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         // they hold) would stay attached until Home comes back. setAdapter(null) recycles them now.
         grid.setAdapter(null);
         grid.getRecycledViewPool().clear();
-        heroArtCache.clear();
+        heroArt.setImageBitmap(null);
         heroArtKey = null;
         wallpaperPlayer.releaseForMemoryPressure();
         tileRefresh.invalidate();
@@ -1411,6 +1411,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         super.onDestroy();
         networkPill.close();
         networkExecutor.shutdownNow();
+        if (adapter != null) adapter.shutdown();
         if (recommendations != null) recommendations.close();
         if (sceneLibre != null) sceneLibre.onClose();
         if (homeWeather != null) homeWeather.close();
@@ -1901,10 +1902,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         // Cinematic shelf: the highlight glows in the dock app's colour, plain white in the grid (and on the dock with
         // cinematic_white_focus). app_glow: every tile.
         boolean coloured = (appGlow || cinematic && !cinematicWhiteFocus && position < COLUMNS) && !festive;
-        int accent = coloured ? adapter.ambientColorAt(position) : 0;
-        if ((cinematic || appGlow) && !festive && accent != glassAccent) {
-            glassAccent = accent;
-            glass.setAccent(accent);
+        int cachedAmbient = adapter.cachedAmbientColorAt(position);
+        if (!coloured) {
+            if ((cinematic || appGlow) && !festive && glassAccent != 0) {
+                glassAccent = 0;
+                glass.setAccent(0);
+            }
+        } else if (cachedAmbient != 0 && cachedAmbient != glassAccent) {
+            glassAccent = cachedAmbient;
+            glass.setAccent(cachedAmbient);
         }
         if (!glassShown) {
             springX.cancel();
@@ -1935,11 +1941,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 if (!animations || reducedMotion) grid.scrollBy(0, dy);
                 else grid.smoothScrollBy(0, dy);
             }
-            showHero(position, scroll ? r.top - dy : r.top);
+            showHero(position, scroll ? r.top - dy : r.top, coloured);
         } else {
             // Below the dock (or in a plain grid) the glow follows the tile without the big name; letting it
             // fade out left the grid on plain black.
-            showGlowOnly(position);
+            showGlowOnly(position, coloured);
             // Scroll just enough so the whole glass (not only the tile) is visible.
             revealRect.set(0, -(int) pad * 2, item.getWidth(), item.getHeight() + (int) pad);
             grid.requestChildRectangleOnScreen(item, revealRect, reducedMotion);
@@ -1984,13 +1990,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     // ---- top shelf -------------------------------------------------------------------------------
 
-    private void showHero(int position, float dockTopInRoot) {
+    private void showHero(int position, float dockTopInRoot, boolean coloured) {
         String label = adapter.labelAt(position);
-        int color = adapter.ambientColorAt(position);
+        int cachedColor = adapter.cachedAmbientColorAt(position);
+        int color = cachedColor != 0 ? cachedColor : (ambientColor != -1 ? ambientColor : NEUTRAL_AMBIENT);
         recommendations.fitAboveDock(dockTopInRoot);
         if (recommendations.visible()) {
             hero.animate().cancel(); hero.setAlpha(0f); heroShown = false;
             setAmbient(color); ambient.animate().alpha(0.35f).setDuration(reducedMotion ? 100 : 300).start();
+            if (cachedColor == 0) requestFocusAmbient(position, coloured);
             return;
         }
         float y = dockTopInRoot - 14 * density - 26 * density - hero.getHeight();
@@ -2011,6 +2019,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 ambient.setAlpha(1f);
             }
             heroShown = true;
+            if (cachedColor == 0 && (ambientGlow || coloured)) requestFocusAmbient(position, coloured);
             return;
         }
 
@@ -2060,6 +2069,31 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             if (ambientGlow && color == ambientColor && ambient.getAlpha() < 1f)
                 ambient.animate().alpha(1f).setDuration(600).start();
         }
+        if (cachedColor == 0 && (ambientGlow || coloured)) requestFocusAmbient(position, coloured);
+    }
+
+    /** Samples the focused tile's ambient colour off the UI thread and smoothly applies it if still focused. */
+    private void requestFocusAmbient(int position, boolean coloured) {
+        final String key = adapter.keyAt(position);
+        if (key == null) return;
+        adapter.requestAmbientColor(position, resolvedColor -> {
+            if (isDestroyed() || !appGridVisible() || !key.equals(lastFocusedKey)) return;
+            if (coloured && (cinematic || appGlow) && !festive && resolvedColor != glassAccent) {
+                glassAccent = resolvedColor;
+                glass.setAccent(resolvedColor);
+            }
+            if (recommendations.visible()) {
+                setAmbient(resolvedColor);
+                return;
+            }
+            if (!ambientGlow) return;
+            if (!animations || reducedMotion) {
+                setAmbient(resolvedColor);
+                ambient.setAlpha(1f);
+            } else {
+                transitionAmbient(resolvedColor);
+            }
+        });
     }
 
     /** The shelf's text for this dock app: its name and, on the cinematic shelf, "Last opened" and the dots. */
@@ -2117,20 +2151,28 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     /** Swaps the backdrop to this app's artwork: fade out, swap, fade in, the way the shelf's name changes. */
     private void showHeroArt(int position) {
-        String key = adapter.keyAt(position);
+        final String key = adapter.keyAt(position);
         if (key == null) return;
         heroArt.animate().cancel();
         if (key.equals(heroArtKey)) {
             fadeHeroArt(420);
             return;
         }
-        Bitmap art = heroArtCache.get(key);
-        if (art == null) {
-            art = HeroArt.from(adapter.artworkAt(position));
-            if (art != null) heroArtCache.put(key, art);
+        Bitmap art = adapter.cachedHeroArtAt(position);
+        if (art != null) {
+            applyHeroArt(key, art);
+            return;
         }
+        adapter.requestHeroArt(position, bmp -> {
+            if (isDestroyed() || !appGridVisible() || !key.equals(lastFocusedKey)) return;
+            if (!cinematic || heroArtAlpha <= 0f) return;
+            applyHeroArt(key, bmp);
+        });
+    }
+
+    private void applyHeroArt(String key, Bitmap next) {
+        heroArt.animate().cancel();
         heroArtKey = key;
-        final Bitmap next = art;
         if (!animations || reducedMotion || heroArt.getAlpha() == 0f) {
             heroArt.setImageBitmap(next);
             fadeHeroArt(600);
@@ -2274,8 +2316,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      * Grid tiles (every tile with dock_row false): the glow behind the grid takes the focused tile's colour; the big
      * name above the dock does not show (every grid tile has its name underneath).
      */
-    private void showGlowOnly(int position) {
-        int color = adapter.ambientColorAt(position);
+    private void showGlowOnly(int position, boolean coloured) {
+        int cachedColor = adapter.cachedAmbientColorAt(position);
+        int color = cachedColor != 0 ? cachedColor : (ambientColor != -1 ? ambientColor : NEUTRAL_AMBIENT);
         stopAmbientAnimation();
         hero.animate().cancel();
         ambient.animate().cancel();
@@ -2283,21 +2326,21 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         heroArt.animate().cancel();
         heroArt.setAlpha(0f);
         heroShown = false;
-        if (!ambientGlow) return;
-        if (!animations || reducedMotion) {
-            setAmbient(color);
-            ambient.setAlpha(1f);
-            return;
+        if (ambientGlow) {
+            if (!animations || reducedMotion) {
+                setAmbient(color);
+                ambient.setAlpha(1f);
+            } else if (color == ambientColor && ambient.getBackground() != null) {
+                ambient.animate().alpha(1f).setDuration(300).start();
+            } else {
+                // The same dip-and-swap as the dock's top shelf.
+                ambient.animate().alpha(0.35f).setDuration(ambient.getAlpha() > 0.35f ? 200 : 0).withEndAction(() -> {
+                    setAmbient(color);
+                    ambient.animate().alpha(1f).setDuration(500).start();
+                }).start();
+            }
         }
-        if (color == ambientColor && ambient.getBackground() != null) {
-            ambient.animate().alpha(1f).setDuration(300).start();
-            return;
-        }
-        // The same dip-and-swap as the dock's top shelf.
-        ambient.animate().alpha(0.35f).setDuration(ambient.getAlpha() > 0.35f ? 200 : 0).withEndAction(() -> {
-            setAmbient(color);
-            ambient.animate().alpha(1f).setDuration(500).start();
-        }).start();
+        if (cachedColor == 0 && (ambientGlow || coloured)) requestFocusAmbient(position, coloured);
     }
 
     private void hideHero() {

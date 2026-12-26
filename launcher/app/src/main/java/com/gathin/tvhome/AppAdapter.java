@@ -10,11 +10,8 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.Resources;
 import android.graphics.Bitmap;
-import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.PixelFormat;
-import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -38,7 +35,6 @@ import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.RecyclerView;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -46,6 +42,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 
 /**
  * App tiles. The first {@link MainActivity#COLUMNS} positions are the pinned dock (favourites, fixed order,
@@ -76,6 +74,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         final String label;
         final ComponentName component;
         final String pkg;
+        final long lastUpdateTime;
         final Drawable banner;
         final Drawable icon;
         /** Text under the tile when it is focused in the grid: the label, plus the caption for a card. */
@@ -87,15 +86,17 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         /** Cached GradientDrawable built from backdrop so bind never reallocates. */
         Drawable backdropDrawable;
 
-        Entry(String label, ComponentName component, Drawable banner, Drawable icon) {
-            this(APP, label, component, banner, icon, null, 0);
+        Entry(String label, ComponentName component, Drawable banner, Drawable icon, long lastUpdateTime) {
+            this(APP, label, component, banner, icon, null, 0, lastUpdateTime);
         }
 
-        Entry(int kind, String label, ComponentName component, Drawable banner, Drawable icon, String caption, int accent) {
+        Entry(int kind, String label, ComponentName component, Drawable banner, Drawable icon, String caption,
+              int accent, long lastUpdateTime) {
             this.kind = kind;
             this.label = label;
             this.component = component;
             this.pkg = component.getPackageName();
+            this.lastUpdateTime = lastUpdateTime;
             this.banner = banner;
             this.icon = icon;
             this.name = caption == null ? label : label + " \u00B7 " + caption;
@@ -332,6 +333,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                     && a.icon == b.icon;
         }
     }
+    private final TileArtCoordinator<Bitmap> artCoordinator;
 
     AppAdapter(Context ctx, TileListener listener, int dockSize, Config cfg, LauncherPreferences preferences) {
         this.ctx = ctx;
@@ -360,6 +362,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         this.appBanners = cfg.appBanners;
         this.uniformTiles = cfg.uniformTiles;
         this.largeHomeIcons = cfg.appsFirstHome;
+        this.artCoordinator = TileArtCoordinator.createAndroid();
         // Tiles keep their identity across reload(), so a focused tile stays on its app instead of
         // its view being rebound to whatever app now sits in that slot.
         setHasStableIds(true);
@@ -436,7 +439,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
 
             String componentKey = component.flattenToShortString();
             String cardSig = card == null ? null
-                    : TileCache.cardSignature(card.component.flattenToShortString(), card.label, card.caption, card.accent);
+                    : TileCache.cardSignature(card.component.flattenToShortString(), card.label, card.caption, card.accent, updated);
             TileCache.Stamp stamp = new TileCache.Stamp(
                     updated, appBanners.get(pkg), appLabels.get(pkg), cardSig, uniformTiles);
 
@@ -459,8 +462,8 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                 // banner skips loading and decoding it.
                 Drawable icon = banner == null ? ri.loadIcon(pm) : null;
                 entry = card != null
-                        ? new Entry(Entry.CARD, label, component, banner, icon, card.caption, card.accent)
-                        : new Entry(label, component, banner, icon);
+                        ? new Entry(Entry.CARD, label, component, banner, icon, card.caption, card.accent, updated)
+                        : new Entry(label, component, banner, icon, updated);
                 cache.put(componentKey, stamp, entry, cacheEpoch);
             }
             activeCacheKeys.add(componentKey);
@@ -475,7 +478,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                 && pm.resolveActivity(new Intent(Settings.ACTION_HOME_SETTINGS), 0) != null) {
             homeSettings = new Entry(Entry.HOME_SETTINGS, ctx.getString(R.string.home_settings),
                     new ComponentName(ctx, HomeSettingsActivity.class), null,
-                    ctx.getDrawable(R.drawable.ic_home_settings), null, 0);
+                    ctx.getDrawable(R.drawable.ic_home_settings), null, 0, packageUpdateTime(pm, ctx.getPackageName(), updateTimes));
         }
 
         TileProjection.Result<Entry> projected = projectCatalog(
@@ -494,6 +497,14 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     void applySnapshot(Snapshot snapshot) {
         catalog.clear();
         catalog.addAll(snapshot.catalog);
+        Map<String, Long> versions = new HashMap<>();
+        for (Entry e : catalog) versions.put(e.component.flattenToShortString(), e.lastUpdateTime);
+        artCoordinator.onReload(versions);
+        for (Entry e : catalog) {
+            String key = e.component.flattenToShortString();
+            if (e.ambient == 0) e.ambient = artCoordinator.getCachedAmbient(key, e.lastUpdateTime);
+            e.backdrop = artCoordinator.getCachedBackdrop(key, e.lastUpdateTime);
+        }
         leanbackPackages = snapshot.leanbackPackages;
         homeSettingsTile = snapshot.homeSettingsTile;
         hasCatalog = true;
@@ -519,6 +530,11 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         items.addAll(snapshot.items);
         layoutVersion++;
         snapshot.diffResult.dispatchUpdatesTo(this);
+        // The reload cancelled pending art jobs even for unchanged holders.
+        for (int i = 0; i < items.size(); i++) {
+            Entry entry = items.get(i);
+            if (entry.icon != null && entry.backdrop == null) notifyItemChanged(i);
+        }
     }
 
     /**
@@ -565,7 +581,19 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                 e -> e.kind == Entry.CARD,
                 e -> e.label,
                 i -> new Entry(Entry.EMPTY, "", new ComponentName(ctx, "empty-dock-slot-" + i),
-                        null, null, null, 0));
+                        null, null, null, 0, 0L));
+    }
+
+    private static long packageUpdateTime(PackageManager pm, String pkg, Map<String, Long> cache) {
+        Long cached = cache.get(pkg);
+        if (cached != null) return cached;
+        long time = 0L;
+        try {
+            time = pm.getPackageInfo(pkg, 0).lastUpdateTime;
+        } catch (PackageManager.NameNotFoundException ignored) {
+        }
+        cache.put(pkg, time);
+        return time;
     }
 
     int getDockCount() { return dockRow ? Math.min(dockSize, docked) : 0; }
@@ -613,6 +641,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
 
     /** Lets go of every tile and its artwork (Home is in the background and memory is short). */
     void clear() {
+        artCoordinator.cancelAndClear();
         items.clear();
         catalog.clear();
         leanbackPackages = new HashSet<>();
@@ -622,6 +651,11 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         emptySlots = 0;
         layoutVersion++;
         notifyDataSetChanged();
+    }
+
+    /** Stops the background art sampler when the activity is destroyed. */
+    void shutdown() {
+        artCoordinator.shutdown();
     }
 
     @NonNull
@@ -684,7 +718,12 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
             h.itemView.setLayoutParams(rowParams);
         }
         h.itemView.setVisibility(collapsed ? View.INVISIBLE : View.VISIBLE);
-        if (collapsed) { h.card.setFocusable(false); return; }
+        if (collapsed) {
+            h.boundKey = null;
+            h.needsBackdrop = false;
+            h.card.setFocusable(false);
+            return;
+        }
         int height = largeHomeIcons && position < dockSize ? homeTileHeightPx(h.normalHeight) : h.normalHeight;
         if (h.card.getLayoutParams().height != height) {
             ViewGroup.LayoutParams cardParams = h.card.getLayoutParams();
@@ -707,6 +746,8 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         Entry e = items.get(position);
         if (e.kind == Entry.EMPTY) {
             // A free dock slot keeps its place in the row and the band, but shows nothing and takes no focus.
+            h.boundKey = null;
+            h.needsBackdrop = false;
             h.card.setVisibility(View.INVISIBLE);
             h.card.setFocusable(false);
             h.name.setVisibility(View.INVISIBLE);
@@ -716,6 +757,8 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
             h.card.setOnLongClickListener(null);
             return;
         }
+        final String key = e.component.flattenToShortString();
+        h.boundKey = key;
         h.card.setVisibility(View.VISIBLE);
         h.card.setFocusable(true);
         h.name.setText(e.name);
@@ -732,22 +775,17 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         // A fully opaque banner covers the whole card (centerCrop), so the card's own fill under it is drawn for
         // nothing on every frame; keep it under banners with transparent parts and under icon tiles.
         h.card.setBackground(e.banner != null && e.banner.getOpacity() == PixelFormat.OPAQUE ? null : h.cardBackground);
+        h.needsBackdrop = false;
         if (uniformTiles && e.banner == null) {
-            if (e.backdropDrawable == null) {
-                if (e.backdrop == null) e.backdrop = backdrop(e.icon, ambientColorAt(position));
-                e.backdropDrawable = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, e.backdrop);
-            }
-            h.card.setBackground(e.backdropDrawable);
+            h.needsBackdrop = true;
+            bindBackdrop(h, e, key, e.icon, true);
         }
         if (e.banner != null) {
             boolean fullLogo = largeHomeIcons && position < dockSize;
             h.banner.setScaleType(fullLogo ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP);
             if (fullLogo) {
-                if (e.backdropDrawable == null) {
-                    if (e.backdrop == null) e.backdrop = backdrop(e.banner, ambientColorAt(position));
-                    e.backdropDrawable = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, e.backdrop);
-                }
-                h.card.setBackground(e.backdropDrawable);
+                h.needsBackdrop = true;
+                bindBackdrop(h, e, key, e.banner, false);
             }
             h.banner.setImageDrawable(e.banner);
             h.banner.setVisibility(View.VISIBLE);
@@ -915,204 +953,105 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         return !animations ? 1f : refinedTiles ? 1.065f : advancedEffects ? 1.12f : 1.10f;
     }
 
-    /** A vivid colour sampled from the app's banner (or icon), cached per entry; a card's accent when it set one. */
-    int ambientColorAt(int position) {
-        if (position < 0 || position >= items.size()) return 0xFF444444;
+    /** Binds a cached backdrop immediately or shows the dark card fill while sampling off the UI thread. */
+    private void bindBackdrop(Holder h, Entry e, String key, Drawable artwork, boolean useDominant) {
+        if (e.backdrop == null) {
+            e.backdrop = artCoordinator.getCachedBackdrop(key, e.lastUpdateTime);
+        }
+        if (e.backdrop != null) {
+            if (e.backdropDrawable == null) {
+                e.backdropDrawable = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, e.backdrop);
+            }
+            h.card.setBackground(e.backdropDrawable);
+            return;
+        }
+        h.card.setBackground(h.cardBackground);
+        final Drawable copy = TileColorMath.copyForWorker(artwork);
+        final int knownAmbient = e.ambient;
+        artCoordinator.requestBackdrop(key, e.lastUpdateTime,
+                scratch -> TileColorMath.backdrop(copy, knownAmbient, useDominant, scratch),
+                res -> {
+                    e.backdrop = res.backdrop;
+                    if (e.ambient == 0 && res.computedAmbient != 0) e.ambient = res.computedAmbient;
+                    e.backdropDrawable = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, e.backdrop);
+                    if (key.equals(h.boundKey) && h.needsBackdrop) {
+                        h.card.setBackground(e.backdropDrawable);
+                    }
+                });
+    }
+
+    /** Cached ambient colour for this tile (or card accent), or 0 when not yet sampled. Never blocks UI thread. */
+    int cachedAmbientColorAt(int position) {
+        if (position < 0 || position >= items.size()) return TileColorMath.DEFAULT_VIVID;
         Entry e = items.get(position);
         if (e.ambient == 0) {
-            e.ambient = uniformTiles && e.banner == null ? dominantColor(e.icon) : vividColor(e.banner != null ? e.banner : e.icon);
+            e.ambient = artCoordinator.getCachedAmbient(e.component.flattenToShortString(), e.lastUpdateTime);
         }
         return e.ambient;
     }
 
+    /** Computes the tile's ambient colour off the UI thread and posts the result back on the UI thread. */
+    void requestAmbientColor(int position, IntConsumer onColor) {
+        if (position < 0 || position >= items.size()) {
+            onColor.accept(TileColorMath.DEFAULT_VIVID);
+            return;
+        }
+        Entry e = items.get(position);
+        if (e.ambient != 0) {
+            onColor.accept(e.ambient);
+            return;
+        }
+        final String key = e.component.flattenToShortString();
+        int cached = artCoordinator.getCachedAmbient(key, e.lastUpdateTime);
+        if (cached != 0) {
+            e.ambient = cached;
+            onColor.accept(cached);
+            return;
+        }
+        final boolean useDominant = uniformTiles && e.banner == null;
+        final Drawable copy = TileColorMath.copyForWorker(useDominant ? e.icon : (e.banner != null ? e.banner : e.icon));
+        artCoordinator.requestAmbient(key, e.lastUpdateTime,
+                scratch -> useDominant
+                        ? TileColorMath.dominantColor(copy, scratch)
+                        : TileColorMath.vividColor(copy, scratch),
+                color -> {
+                    e.ambient = color;
+                    onColor.accept(color);
+                });
+    }
+
+    /** Cached softened hero art for this tile, or null when not yet blurred. Never blocks UI thread. */
+    Bitmap cachedHeroArtAt(int position) {
+        if (position < 0 || position >= items.size()) return null;
+        Entry e = items.get(position);
+        return artCoordinator.getCachedHeroArt(e.component.flattenToShortString(), e.lastUpdateTime);
+    }
+
+    boolean hasCachedHeroArt(String key) {
+        return artCoordinator.hasCachedHeroArt(key);
+    }
+
+    /** Blurs this tile's artwork off the UI thread and posts the bitmap back on the UI thread. */
+    void requestHeroArt(int position, Consumer<Bitmap> onBitmap) {
+        if (position < 0 || position >= items.size()) {
+            onBitmap.accept(null);
+            return;
+        }
+        Entry e = items.get(position);
+        final String key = e.component.flattenToShortString();
+        Bitmap cached = artCoordinator.getCachedHeroArt(key, e.lastUpdateTime);
+        if (cached != null) {
+            onBitmap.accept(cached);
+            return;
+        }
+        final Drawable copy = TileColorMath.copyForWorker(e.banner != null ? e.banner : e.icon);
+        artCoordinator.requestHeroArt(key, e.lastUpdateTime,
+                scratch -> HeroArt.fromCopy(copy, scratch.heroBufA, scratch.heroBufB),
+                onBitmap);
+    }
+
     /** Share of the tile height the icon takes in uniform_tiles mode (onCreateViewHolder). */
-    private static final float ICON_SHARE = 0.62f;
-
-    /**
-     * The colour covering most of an icon, for a card that should read as that app: a small saturated badge
-     * (a red "new" corner on a blue icon) must not win, as it can with {@link #vividColor}. Grey if none.
-     */
-    private static int dominantColor(Drawable live) {
-        if (live == null) return 0xFF6E6E73;
-        Drawable d = live.getConstantState() != null ? live.getConstantState().newDrawable().mutate() : live;
-        Rect saved = new Rect(d.getBounds());
-        int n = 24;
-        Bitmap bmp = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888);
-        d.setBounds(0, 0, n, n);
-        d.draw(new Canvas(bmp));
-        d.setBounds(saved);
-        float[] weight = new float[12];
-        float[][] sum = new float[12][3];
-        float[] hsv = new float[3];
-        for (int y = 0; y < n; y++) {
-            for (int x = 0; x < n; x++) {
-                int p = bmp.getPixel(x, y);
-                if (Color.alpha(p) < 128) continue;
-                Color.colorToHSV(p, hsv);
-                if (hsv[1] < 0.3f || hsv[2] < 0.25f) continue;   // white, grey and black carry no hue
-                int bin = (int) (hsv[0] / 30f) % 12;
-                float w = hsv[1] * hsv[2];
-                weight[bin] += w;
-                sum[bin][0] += Color.red(p) * w;
-                sum[bin][1] += Color.green(p) * w;
-                sum[bin][2] += Color.blue(p) * w;
-            }
-        }
-        bmp.recycle();
-        int best = 0;
-        for (int i = 1; i < 12; i++) if (weight[i] > weight[best]) best = i;
-        if (weight[best] < n * n * 0.03f) return 0xFF6E6E73;   // a monochrome icon, like a grey gear
-        float w = weight[best];
-        return Color.rgb((int) (sum[best][0] / w), (int) (sum[best][1] / w), (int) (sum[best][2] / w));
-    }
-
-    /**
-     * The uniform tile's fill. Where the icon sits on a flat colour of its own (a white or coloured rounded
-     * square), the card takes that colour, so the mark reads as filling the tile as on tvOS. Otherwise a
-     * gradient of the icon's main colour, deepened so the mark stands out. The card clips the corners.
-     */
-    private static int[] backdrop(Drawable live, int fallback) {
-        int[] plate = iconPlate(live);
-        if (plate != null) return plate;
-        float[] hsv = new float[3];
-        Color.colorToHSV(fallback, hsv);
-        // Yellow darkened turns olive: lean it to amber instead.
-        if (hsv[0] > 42f && hsv[0] < 70f && hsv[1] > 0.3f) hsv[0] = 36f;
-        hsv[2] = Math.min(hsv[2], 0.62f);
-        int top = Color.HSVToColor(hsv);
-        hsv[2] *= 0.6f;
-        return new int[]{top, Color.HSVToColor(hsv)};
-    }
-
-    /**
-     * The plate an icon's artwork sits on (a flat or vertically graded rounded square), carried out to the
-     * card's top and bottom edges so the mark reads as filling the tile; null when the icon has no
-     * opaque plate (a bare mark on transparency).
-     */
-    private static int[] iconPlate(Drawable live) {
-        if (live == null) return null;
-        Drawable d = live.getConstantState() != null ? live.getConstantState().newDrawable().mutate() : live;
-        Rect saved = new Rect(d.getBounds());
-        int n = 48;
-        Bitmap bmp = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888);
-        d.setBounds(0, 0, n, n);
-        d.draw(new Canvas(bmp));
-        d.setBounds(saved);
-        // Just inside a rounded square's corners; one side may go a step further in, past a corner badge.
-        // An icon padded on both sides is a small plate in the middle, which no fill would meet.
-        int a = plateColor(bmp, 7, n), b = plateColor(bmp, n - 8, n);
-        int topRow = 7, bottomRow = n - 8;
-        if (a == 0 && b != 0) a = plateColor(bmp, topRow = 10, n);
-        else if (b == 0 && a != 0) b = plateColor(bmp, bottomRow = n - 11, n);
-        bmp.recycle();
-        if (a == 0 || b == 0) return null;
-        // The sampled rows sit at these heights of the tile; extend the line through them to its edges. A row
-        // taken further in sits on artwork-side plate, so its slope is less certain: cap how far it reaches.
-        float margin = (1f - ICON_SHARE) / 2f;
-        float yA = margin + ICON_SHARE * topRow / n, yB = margin + ICON_SHARE * bottomRow / n;
-        float t0 = -yA / (yB - yA), t1 = (1f - yA) / (yB - yA);
-        if (topRow != 7 || bottomRow != n - 8) {
-            t0 = Math.max(-0.35f, t0);
-            t1 = Math.min(1.35f, t1);
-        }
-        return new int[]{mix(a, b, t0), mix(a, b, t1)};
-    }
-
-    /** {@link #plateColor(int[])} of row y, between the same insets as the row's distance from the edge. */
-    private static int plateColor(Bitmap bmp, int y, int n) {
-        int inset = Math.min(y, n - 1 - y);
-        int[] row = new int[n - 2 * inset];
-        bmp.getPixels(row, 0, row.length, inset, y, row.length, 1);
-        return plateColor(row);
-    }
-
-    /** The colour most of a row shares, ignoring artwork that crosses it; 0 if the row is not mostly plate. */
-    private static int plateColor(int[] row) {
-        int[] r = new int[row.length], g = new int[row.length], b = new int[row.length];
-        int opaque = 0;
-        for (int p : row) {
-            if (Color.alpha(p) < 240) continue;
-            r[opaque] = Color.red(p);
-            g[opaque] = Color.green(p);
-            b[opaque] = Color.blue(p);
-            opaque++;
-        }
-        if (opaque < row.length * 0.9f) return 0;
-        int mr = median(r, opaque), mg = median(g, opaque), mb = median(b, opaque);
-        long sr = 0, sg = 0, sb = 0;
-        int close = 0;
-        for (int i = 0; i < opaque; i++) {
-            if (Math.abs(r[i] - mr) + Math.abs(g[i] - mg) + Math.abs(b[i] - mb) >= 48) continue;
-            sr += r[i];
-            sg += g[i];
-            sb += b[i];
-            close++;
-        }
-        if (close < row.length * 0.7f) return 0;
-        return Color.rgb((int) (sr / close), (int) (sg / close), (int) (sb / close));
-    }
-
-    private static int median(int[] values, int count) {
-        int[] sorted = Arrays.copyOf(values, count);
-        Arrays.sort(sorted);
-        return sorted[count / 2];
-    }
-
-    /** a + (b - a) * t per channel, clamped; t outside 0..1 extrapolates. */
-    private static int mix(int a, int b, float t) {
-        return Color.rgb(clamp(Color.red(a) + (Color.red(b) - Color.red(a)) * t),
-                clamp(Color.green(a) + (Color.green(b) - Color.green(a)) * t),
-                clamp(Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t));
-    }
-
-    private static int clamp(float v) {
-        return Math.max(0, Math.min(255, Math.round(v)));
-    }
-
-    private static int vividColor(Drawable live) {
-        if (live == null) return 0xFF444444;
-        // Draw a private copy: changing the bounds of the drawable an ImageView shows would blank the tile.
-        Drawable d = live.getConstantState() != null ? live.getConstantState().newDrawable().mutate() : live;
-        Rect saved = new Rect(d.getBounds());
-        int n = 12;
-        Bitmap bmp = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(bmp);
-        d.setBounds(0, 0, n, n);
-        d.draw(c);
-        d.setBounds(saved);
-        int[] px = new int[n * n];
-        bmp.getPixels(px, 0, n, 0, 0, n, n);
-        bmp.recycle();
-        float[] hsv = new float[3];
-        int best = 0xFF444444;
-        float bestScore = -1f;
-        long r = 0, g = 0, b = 0;
-        for (int p : px) {
-            int pr = (p >> 16) & 0xFF, pg = (p >> 8) & 0xFF, pb = p & 0xFF;
-            r += pr;
-            g += pg;
-            b += pb;
-            int max = Math.max(pr, Math.max(pg, pb));
-            int min = Math.min(pr, Math.min(pg, pb));
-            float sat = max == 0 ? 0f : (max - min) / (float) max;
-            float val = max / 255f;
-            float score = sat * Math.min(1f, val * 1.4f);   // saturated and not too dark
-            if (score > bestScore) {
-                bestScore = score;
-                best = p;
-            }
-        }
-        if (bestScore < 0.25f) {   // nearly monochrome banner (e.g. white): use its average, lifted
-            int avg = Color.rgb((int) (r / (n * n)), (int) (g / (n * n)), (int) (b / (n * n)));
-            Color.colorToHSV(avg, hsv);
-            hsv[2] = Math.max(hsv[2], 0.55f);
-            return Color.HSVToColor(hsv);
-        }
-        Color.colorToHSV(best, hsv);
-        hsv[1] = Math.min(1f, hsv[1] * 1.1f);
-        hsv[2] = Math.max(0.5f, hsv[2]);
-        return Color.HSVToColor(hsv);
-    }
+    private static final float ICON_SHARE = TileColorMath.ICON_SHARE;
 
     /** Corner radius for a tile of this width: 16dp at the design width, proportionally less when smaller. */
     static float cornerRadius(int tileWidthPx, float density) {
@@ -1135,6 +1074,10 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         final boolean reducedMotion;
         final Runnable longPress;
         boolean longPressHandled;
+        /** Component key currently bound to this holder, guarding async backdrop callbacks against recycling. */
+        String boundKey;
+        /** Whether the currently bound tile uses a sampled backdrop drawable. */
+        boolean needsBackdrop;
         /** Alpha of the name while the tile is not focused (always_show_names). */
         final float restNameAlpha;
         final boolean overshoot;

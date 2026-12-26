@@ -1,6 +1,7 @@
 package com.gathin.tvhome;
 
 import android.animation.ArgbEvaluator;
+import android.content.Context;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
@@ -24,8 +25,10 @@ final class ClockScene {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Random random = new Random();
+    private final Context context;
     private final View content;
     private final GradientDrawable glow;
+    private Config config;
     private int colorIndex;
     private int glowColor;
 
@@ -40,6 +43,7 @@ final class ClockScene {
 
     /** root is the inflated dream_clock layout. */
     ClockScene(View root) {
+        context = root.getContext();
         content = root.findViewById(R.id.dreamContent);
         View ambient = root.findViewById(R.id.dreamAmbient);
         glow = new GradientDrawable();
@@ -52,11 +56,18 @@ final class ClockScene {
     }
 
     void start() {
-        content.setAlpha(0f);
-        content.post(() -> {
-            placeClock();
-            content.animate().alpha(1f).setDuration(1200).start();
-        });
+        config = Config.load(context);
+        content.animate().cancel();
+        if (Motion.allowsAnimations(context, config)) {
+            content.setAlpha(0f);
+            content.post(() -> {
+                placeClock();
+                content.animate().alpha(1f).setDuration(1200).start();
+            });
+        } else {
+            content.setAlpha(1f);
+            content.post(this::placeClock);
+        }
         handler.removeCallbacks(tick);
         handler.postDelayed(tick, MOVE_MS);
     }
@@ -67,6 +78,12 @@ final class ClockScene {
     }
 
     private void moveClock() {
+        if (!Motion.allowsAnimations(context, config)) {
+            content.animate().cancel();
+            content.setAlpha(1f);
+            placeClock();
+            return;
+        }
         content.animate().alpha(0f).setDuration(900).withLayer().withEndAction(() -> {
             placeClock();
             content.animate().alpha(1f).setDuration(1200).withLayer().start();
@@ -92,6 +109,10 @@ final class ClockScene {
         int from = glowColor;
         colorIndex = (colorIndex + 1) % PALETTE.length;
         int to = PALETTE[colorIndex];
+        if (!Motion.allowsAnimations(context, config)) {
+            setGlow(to);
+            return;
+        }
         ArgbEvaluator mix = new ArgbEvaluator();
         for (int i = 1; i <= GLOW_STEPS; i++) {
             float f = (float) i / GLOW_STEPS;

@@ -65,6 +65,38 @@ final class HomeAppearance {
         view.setLetterSpacing(0.01f);
     }
 
+    static final int[][] ROUND_HEADER_ICON_STATES = new int[][]{
+            {android.R.attr.state_focused},
+            {android.R.attr.state_selected},
+            {}
+    };
+    static final int[] ROUND_HEADER_ICON_COLORS = new int[]{INK, TEXT, MUTED};
+
+    static ColorStateList roundHeaderIconColors() {
+        return new ColorStateList(ROUND_HEADER_ICON_STATES, ROUND_HEADER_ICON_COLORS);
+    }
+
+    static int roundHeaderIconColorForState(int... stateSet) {
+        for (int i = 0; i < ROUND_HEADER_ICON_STATES.length; i++) {
+            boolean matches = true;
+            for (int required : ROUND_HEADER_ICON_STATES[i]) {
+                boolean found = false;
+                for (int state : stateSet) {
+                    if (state == required) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    matches = false;
+                    break;
+                }
+            }
+            if (matches) return ROUND_HEADER_ICON_COLORS[i];
+        }
+        return MUTED;
+    }
+
     /** Compact circular header controls; a VPN country label keeps its readable pill. */
     static void roundHeader(Activity activity) {
         float d = activity.getResources().getDisplayMetrics().density;
@@ -90,6 +122,7 @@ final class HomeAppearance {
             background.addState(new int[]{android.R.attr.state_selected}, surface(18 * d, 0x6646515D, Math.round(d), 0x66FFFFFF));
             background.addState(new int[]{}, surface(18 * d, 0x443D4853, Math.round(d), 0x38FFFFFF));
             button.setBackground(background);
+            button.setCompoundDrawableTintList(roundHeaderIconColors());
         }
     }
 

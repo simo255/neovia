@@ -3,7 +3,6 @@ package com.gathin.tvhome;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.time.LocalDate;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -22,46 +21,47 @@ final class NuvioViewing {
 
     static JSONObject update(JSONObject previous, JSONArray watchedRows,
             Map<String, JSONObject> metaByKey, LocalDate today) throws Exception {
+        return update(previous, NuvioProgress.index(null, watchedRows, 0L), metaByKey, today, true);
+    }
+
+    static JSONObject update(JSONObject previous, NuvioProgress.SyncIndex index,
+            Map<String, JSONObject> metaByKey, LocalDate today) throws Exception {
+        return update(previous, index, metaByKey, today, true);
+    }
+
+    static JSONObject updateSeries(JSONObject previous, NuvioProgress.SyncIndex index,
+            Map<String, JSONObject> metaByKey, LocalDate today) throws Exception {
+        return update(previous, index, metaByKey, today, false);
+    }
+
+    private static JSONObject update(JSONObject previous, NuvioProgress.SyncIndex index,
+            Map<String, JSONObject> metaByKey, LocalDate today, boolean applyMovies) throws Exception {
         Map<String, JSONObject> movies = records(previous == null ? null : previous.optJSONArray("movies"), "movie", MAX_MOVIES);
         Map<String, JSONObject> shows = records(previous == null ? null : previous.optJSONArray("series"), "series", MAX_SERIES);
 
-        Map<String, Set<String>> seriesEpisodes = new HashMap<>();
-        Map<String, Long> seriesUpdated = new HashMap<>();
-
-        if (watchedRows != null) {
-            for (int i = 0; i < watchedRows.length(); i++) {
-                JSONObject row = watchedRows.optJSONObject(i);
-                if (row == null) continue;
-                String id = row.optString("content_id");
-                String type = NuvioProgress.normalizeType(row.optString("content_type"));
-                if (!id.matches("tt[0-9]+")) continue;
-                if ("movie".equals(type)) {
+        if (index != null) {
+            if (applyMovies) {
+                for (String id : index.watchedMovieImdbIds) {
                     JSONObject record = new JSONObject().put("id", id).put("type", "movie");
                     movies.remove(id);
                     movies.put(id, record);
-                } else if ("series".equals(type)) {
-                    int s = row.isNull("season") ? 0 : row.optInt("season", 0);
-                    int e = row.isNull("episode") ? 0 : row.optInt("episode", 0);
-                    if (s > 0 && e > 0) {
-                        seriesEpisodes.computeIfAbsent(id, k -> new HashSet<>()).add(s + ":" + e);
-                        long at = row.optLong("watched_at");
-                        seriesUpdated.put(id, Math.max(seriesUpdated.getOrDefault(id, 0L), at));
-                    }
                 }
             }
-        }
 
-        for (Map.Entry<String, Set<String>> entry : seriesEpisodes.entrySet()) {
-            String id = entry.getKey();
-            JSONObject meta = metaByKey == null ? null : metaByKey.get("series:" + id);
-            if (meta == null) continue;
-            JSONArray videos = meta.optJSONArray("videos");
-            if (videos == null) continue;
-            JSONObject summary = buildSeriesSummary(id, entry.getValue(), videos, meta,
-                    seriesUpdated.getOrDefault(id, 0L), today);
-            if (summary == null) continue;
-            shows.remove(id);
-            shows.put(id, summary);
+            if (metaByKey != null && !metaByKey.isEmpty()) {
+                for (Map.Entry<String, Set<String>> entry : index.viewingSeriesEpisodes.entrySet()) {
+                    String id = entry.getKey();
+                    JSONObject meta = metaByKey.get("series:" + id);
+                    if (meta == null) continue;
+                    JSONArray videos = meta.optJSONArray("videos");
+                    if (videos == null) continue;
+                    JSONObject summary = buildSeriesSummary(id, entry.getValue(), videos, meta,
+                            index.viewingSeriesUpdated.getOrDefault(id, 0L), today);
+                    if (summary == null) continue;
+                    shows.remove(id);
+                    shows.put(id, summary);
+                }
+            }
         }
 
         trim(movies, MAX_MOVIES);
@@ -136,7 +136,7 @@ final class NuvioViewing {
             for (int i = 0; i < Math.min(limit, values.length()); i++) {
                 JSONObject item = values.optJSONObject(i);
                 if (item != null && type.equals(item.optString("type"))
-                        && item.optString("id").matches("tt[0-9]+")) {
+                        && NuvioProgress.isImdbId(item.optString("id"))) {
                     result.put(item.optString("id"), item);
                 }
             }

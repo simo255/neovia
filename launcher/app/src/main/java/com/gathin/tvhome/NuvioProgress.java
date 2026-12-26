@@ -4,19 +4,26 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** Nuvio Continue Watching, Next Episode, and Coming Next builder. */
 final class NuvioProgress {
     static final int PROGRESS = 0, NEXT = 1, NEW = 2, UPCOMING = 3;
     static final int MAX_LOOKUPS = 8, MAX_ITEMS = 30;
     private static final long DAY = 86_400_000L;
+    private static final int MAX_EPISODES = 10_000;
+    private static final Pattern IDENTITY_PATTERN = Pattern.compile("[A-Za-z0-9][A-Za-z0-9:._-]{0,199}");
+    private static final Pattern IMDB_ID_PATTERN = Pattern.compile("tt[0-9]+");
+    private static final Pattern DIGITS_PATTERN = Pattern.compile("[0-9]+");
 
     static final class Item {
         final String id, type, name, poster, video;
@@ -57,8 +64,8 @@ final class NuvioProgress {
         String episodeLabel() {
             if (season > 0 && episode > 0) return "S" + season + " · E" + episode;
             String[] parts = video.split(":");
-            if (parts.length >= 3 && parts[parts.length - 2].matches("[0-9]+")
-                    && parts[parts.length - 1].matches("[0-9]+")) {
+            if (parts.length >= 3 && DIGITS_PATTERN.matcher(parts[parts.length - 2]).matches()
+                    && DIGITS_PATTERN.matcher(parts[parts.length - 1]).matches()) {
                 return "S" + parts[parts.length - 2] + " · E" + parts[parts.length - 1];
             }
             return "";
@@ -98,10 +105,130 @@ final class NuvioProgress {
         String key() { return type + ":" + id; }
     }
 
+    /** Immutable single-pass index of progressRows and watchedRows shared across sync stages. */
+    static final class SyncIndex {
+        final List<JSONObject> latestProgress;
+        final Set<String> watchedExact;
+        final Map<String, Long> latestWatchedSeries;
+        final Map<String, int[]> latestWatchedEp;
+        final List<String> recentWatchedSeriesIds;
+        final List<String> watchedMovieImdbIds;
+        final Map<String, Set<String>> viewingSeriesEpisodes;
+        final Map<String, Long> viewingSeriesUpdated;
+
+        SyncIndex(List<JSONObject> latestProgress,
+                Set<String> watchedExact,
+                Map<String, Long> latestWatchedSeries,
+                Map<String, int[]> latestWatchedEp,
+                List<String> recentWatchedSeriesIds,
+                List<String> watchedMovieImdbIds,
+                Map<String, Set<String>> viewingSeriesEpisodes,
+                Map<String, Long> viewingSeriesUpdated) {
+            this.latestProgress = latestProgress;
+            this.watchedExact = watchedExact;
+            this.latestWatchedSeries = latestWatchedSeries;
+            this.latestWatchedEp = latestWatchedEp;
+            this.recentWatchedSeriesIds = recentWatchedSeriesIds;
+            this.watchedMovieImdbIds = watchedMovieImdbIds;
+            this.viewingSeriesEpisodes = viewingSeriesEpisodes;
+            this.viewingSeriesUpdated = viewingSeriesUpdated;
+        }
+    }
+
     private NuvioProgress() { }
 
     static boolean identity(String id) {
-        return id != null && id.matches("[A-Za-z0-9][A-Za-z0-9:._-]{0,199}");
+        return id != null && IDENTITY_PATTERN.matcher(id).matches();
+    }
+
+    static boolean isImdbId(String id) {
+        return id != null && IMDB_ID_PATTERN.matcher(id).matches();
+    }
+
+    static SyncIndex index(JSONArray progressRows, JSONArray watchedRows, long now) {
+        List<JSONObject> latestProgress = latestPerTitle(progressRows);
+        Set<String> watchedExact = new HashSet<>();
+        Map<String, Long> latestWatchedSeries = new HashMap<>();
+        Map<String, int[]> latestWatchedEp = new HashMap<>();
+        Map<String, long[]> recentSeriesBest = new HashMap<>();
+        LinkedHashSet<String> watchedMovieImdbIds = new LinkedHashSet<>();
+        Map<String, Set<String>> viewingSeriesEpisodes = new HashMap<>();
+        Map<String, Long> viewingSeriesUpdated = new HashMap<>();
+
+        if (watchedRows != null) {
+            for (int i = 0; i < watchedRows.length(); i++) {
+                JSONObject row = watchedRows.optJSONObject(i);
+                if (row == null) continue;
+                String id = row.optString("content_id");
+                String type = normalizeType(row.optString("content_type"));
+                if (type.isEmpty()) continue;
+
+                boolean validIdentity = identity(id);
+                boolean imdb = isImdbId(id);
+                if (!validIdentity && !imdb) continue;
+
+                if ("movie".equals(type)) {
+                    if (validIdentity) {
+                        watchedExact.add("movie:" + id);
+                    }
+                    if (imdb) {
+                        watchedMovieImdbIds.remove(id);
+                        watchedMovieImdbIds.add(id);
+                    }
+                } else if ("series".equals(type)) {
+                    int s = row.isNull("season") ? 0 : row.optInt("season", 0);
+                    int e = row.isNull("episode") ? 0 : row.optInt("episode", 0);
+                    long at = row.optLong("watched_at");
+
+                    if (validIdentity && s > 0 && e > 0) {
+                        watchedExact.add("series:" + id + ":" + s + ":" + e);
+                        long prevAt = latestWatchedSeries.getOrDefault(id, -1L);
+                        int[] prevEp = latestWatchedEp.get(id);
+                        if (at > prevAt || (at == prevAt && (prevEp == null || s > prevEp[0] || (s == prevEp[0] && e > prevEp[1])))) {
+                            latestWatchedSeries.put(id, at);
+                            latestWatchedEp.put(id, new int[]{s, e});
+                        }
+                    }
+                    if (imdb) {
+                        if (at <= 0 || now - at <= 120 * DAY) {
+                            long[] prev = recentSeriesBest.get(id);
+                            if (prev == null || at > prev[0]) {
+                                recentSeriesBest.put(id, new long[]{at, i});
+                            }
+                        }
+                        if (s > 0 && e > 0) {
+                            viewingSeriesEpisodes.computeIfAbsent(id, k -> new HashSet<>()).add(s + ":" + e);
+                            viewingSeriesUpdated.put(id, Math.max(viewingSeriesUpdated.getOrDefault(id, 0L), at));
+                        }
+                    }
+                }
+            }
+        }
+
+        List<Map.Entry<String, long[]>> recentEntries = new ArrayList<>(recentSeriesBest.entrySet());
+        recentEntries.sort((a, b) -> {
+            int cmp = Long.compare(b.getValue()[0], a.getValue()[0]);
+            return cmp != 0 ? cmp : Long.compare(a.getValue()[1], b.getValue()[1]);
+        });
+        List<String> recentWatchedSeriesIds = new ArrayList<>(recentEntries.size());
+        for (Map.Entry<String, long[]> entry : recentEntries) {
+            recentWatchedSeriesIds.add(entry.getKey());
+        }
+
+        Map<String, Set<String>> unmodifiableViewingEpisodes = new HashMap<>(viewingSeriesEpisodes.size());
+        for (Map.Entry<String, Set<String>> entry : viewingSeriesEpisodes.entrySet()) {
+            unmodifiableViewingEpisodes.put(entry.getKey(), Collections.unmodifiableSet(entry.getValue()));
+        }
+
+        return new SyncIndex(
+                Collections.unmodifiableList(latestProgress),
+                Collections.unmodifiableSet(watchedExact),
+                Collections.unmodifiableMap(latestWatchedSeries),
+                Collections.unmodifiableMap(latestWatchedEp),
+                Collections.unmodifiableList(recentWatchedSeriesIds),
+                Collections.unmodifiableList(new ArrayList<>(watchedMovieImdbIds)),
+                Collections.unmodifiableMap(unmodifiableViewingEpisodes),
+                Collections.unmodifiableMap(viewingSeriesUpdated));
     }
 
     static long time(String value) {
@@ -131,7 +258,7 @@ final class NuvioProgress {
                 if (!type.equals(normalizeType(row.optString("content_type")))) continue;
                 String id = row.optString("content_id");
                 String name = row.optString("name").trim();
-                if (id.matches("tt[0-9]+") && !name.isEmpty()) rows.add(row);
+                if (isImdbId(id) && !name.isEmpty()) rows.add(row);
             }
         }
         rows.sort((a, b) -> Long.compare(b.optLong("added_at"), a.optLong("added_at")));
@@ -159,15 +286,19 @@ final class NuvioProgress {
 
     static List<Lookup> lookups(JSONArray progressRows, JSONArray watchedRows,
             Map<String, JSONObject> libraryByKey, long now) {
+        return lookups(index(progressRows, watchedRows, now), libraryByKey);
+    }
+
+    static List<Lookup> lookups(SyncIndex index, Map<String, JSONObject> libraryByKey) {
         List<Lookup> result = new ArrayList<>();
         Set<String> seen = new HashSet<>();
+        List<JSONObject> latest = index == null ? Collections.emptyList() : index.latestProgress;
 
-        List<JSONObject> latest = latestPerTitle(progressRows);
         // 1. Prioritize titles missing name/poster in library.
         for (JSONObject row : latest) {
             String type = normalizeType(row.optString("content_type"));
             String id = row.optString("content_id");
-            if (!id.matches("tt[0-9]+") || type.isEmpty()) continue;
+            if (!isImdbId(id) || type.isEmpty()) continue;
             String key = type + ":" + id;
             JSONObject lib = libraryByKey.get(key);
             boolean missingMeta = lib == null || lib.optString("name").trim().isEmpty()
@@ -181,7 +312,7 @@ final class NuvioProgress {
         for (JSONObject row : latest) {
             String type = normalizeType(row.optString("content_type"));
             String id = row.optString("content_id");
-            if (!"series".equals(type) || !id.matches("tt[0-9]+")) continue;
+            if (!"series".equals(type) || !isImdbId(id)) continue;
             String key = type + ":" + id;
             if (seen.add(key)) {
                 result.add(new Lookup(type, id));
@@ -189,19 +320,8 @@ final class NuvioProgress {
             }
         }
         // 3. Recently watched series not in progress rows.
-        if (watchedRows != null) {
-            List<JSONObject> watchedSeries = new ArrayList<>();
-            for (int i = 0; i < watchedRows.length(); i++) {
-                JSONObject row = watchedRows.optJSONObject(i);
-                if (row != null && "series".equals(normalizeType(row.optString("content_type")))
-                        && row.optString("content_id").matches("tt[0-9]+")) {
-                    long at = row.optLong("watched_at");
-                    if (at <= 0 || now - at <= 120 * DAY) watchedSeries.add(row);
-                }
-            }
-            watchedSeries.sort((a, b) -> Long.compare(b.optLong("watched_at"), a.optLong("watched_at")));
-            for (JSONObject row : watchedSeries) {
-                String id = row.optString("content_id");
+        if (index != null) {
+            for (String id : index.recentWatchedSeriesIds) {
                 String key = "series:" + id;
                 if (seen.add(key)) {
                     result.add(new Lookup("series", id));
@@ -214,7 +334,7 @@ final class NuvioProgress {
             JSONObject row = entry.getValue();
             if (!"series".equals(normalizeType(row.optString("content_type")))) continue;
             String id = row.optString("content_id");
-            if (!id.matches("tt[0-9]+")) continue;
+            if (!isImdbId(id)) continue;
             if (seen.add(entry.getKey())) {
                 result.add(new Lookup("series", id));
                 if (result.size() >= MAX_LOOKUPS) return result;
@@ -226,39 +346,22 @@ final class NuvioProgress {
     static List<Item> build(JSONArray progressRows, JSONArray watchedRows,
             Map<String, JSONObject> libraryByKey, Map<String, JSONObject> metaByKey,
             boolean upcoming, long now) throws Exception {
-        Set<String> watchedExact = new HashSet<>();
-        Map<String, Long> latestWatchedSeries = new HashMap<>();
-        Map<String, int[]> latestWatchedEp = new HashMap<>();
-        if (watchedRows != null) {
-            for (int i = 0; i < watchedRows.length(); i++) {
-                JSONObject row = watchedRows.optJSONObject(i);
-                if (row == null) continue;
-                String id = row.optString("content_id");
-                String type = normalizeType(row.optString("content_type"));
-                if (!identity(id) || type.isEmpty()) continue;
-                int s = row.isNull("season") ? 0 : row.optInt("season", 0);
-                int e = row.isNull("episode") ? 0 : row.optInt("episode", 0);
-                long at = row.optLong("watched_at");
-                if ("movie".equals(type)) {
-                    watchedExact.add("movie:" + id);
-                } else if (s > 0 && e > 0) {
-                    watchedExact.add("series:" + id + ":" + s + ":" + e);
-                    long prevAt = latestWatchedSeries.getOrDefault(id, -1L);
-                    int[] prevEp = latestWatchedEp.get(id);
-                    if (at > prevAt || (at == prevAt && (prevEp == null || s > prevEp[0] || (s == prevEp[0] && e > prevEp[1])))) {
-                        latestWatchedSeries.put(id, at);
-                        latestWatchedEp.put(id, new int[]{s, e});
-                    }
-                }
-            }
-        }
+        return build(index(progressRows, watchedRows, now), libraryByKey, metaByKey, upcoming, now);
+    }
+
+    static List<Item> build(SyncIndex index, Map<String, JSONObject> libraryByKey,
+            Map<String, JSONObject> metaByKey, boolean upcoming, long now) throws Exception {
+        SyncIndex idx = index != null ? index : index(null, null, now);
+        Set<String> watchedExact = idx.watchedExact;
+        Map<String, Long> latestWatchedSeries = idx.latestWatchedSeries;
+        Map<String, int[]> latestWatchedEp = idx.latestWatchedEp;
 
         List<Item> result = new ArrayList<>();
         Set<String> added = new HashSet<>();
 
         if (upcoming) {
             Set<String> seriesIds = new HashSet<>(latestWatchedSeries.keySet());
-            for (JSONObject row : latestPerTitle(progressRows)) {
+            for (JSONObject row : idx.latestProgress) {
                 if ("series".equals(normalizeType(row.optString("content_type")))) {
                     seriesIds.add(row.optString("content_id"));
                 }
@@ -272,20 +375,14 @@ final class NuvioProgress {
                 String key = "series:" + id;
                 JSONObject meta = metaByKey.get(key);
                 if (meta == null) continue;
-                List<JSONObject> eps = episodes(meta.optJSONArray("videos"));
-                JSONObject next = null;
-                long nextRelease = Long.MAX_VALUE;
-                for (JSONObject ep : eps) {
-                    long rel = time(ep.optString("released"));
-                    if (rel > now && rel < nextRelease) { next = ep; nextRelease = rel; }
-                }
+                JSONObject next = findNextUpcoming(meta.optJSONArray("videos"), now);
                 if (next == null) continue;
                 Item base = makeBaseItem(id, "series", libraryByKey.get(key), meta,
                         latestWatchedSeries.getOrDefault(id, 0L));
                 result.add(base.withEpisode(next, UPCOMING));
             }
         } else {
-            for (JSONObject row : latestPerTitle(progressRows)) {
+            for (JSONObject row : idx.latestProgress) {
                 String type = normalizeType(row.optString("content_type"));
                 String id = row.optString("content_id");
                 if (!identity(id) || type.isEmpty()) continue;
@@ -313,7 +410,7 @@ final class NuvioProgress {
                             .put("kind", PROGRESS));
                     if (item.valid() && added.add(key)) result.add(item);
                 } else if ("series".equals(type) && finished && s > 0 && e > 0 && meta != null) {
-                    JSONObject nextEp = findNextAired(episodes(meta.optJSONArray("videos")), s, e, now);
+                    JSONObject nextEp = findNextAired(meta.optJSONArray("videos"), s, e, now);
                     if (nextEp != null) {
                         int ns = nextEp.optInt("season"), ne = nextEp.optInt("episode", nextEp.optInt("number"));
                         if (!watchedExact.contains(key + ":" + ns + ":" + ne)) {
@@ -333,7 +430,7 @@ final class NuvioProgress {
                 JSONObject meta = metaByKey.get(key);
                 if (meta == null) continue;
                 int[] ep = entry.getValue();
-                JSONObject nextEp = findNextAired(episodes(meta.optJSONArray("videos")), ep[0], ep[1], now);
+                JSONObject nextEp = findNextAired(meta.optJSONArray("videos"), ep[0], ep[1], now);
                 if (nextEp == null) continue;
                 int ns = nextEp.optInt("season"), ne = nextEp.optInt("episode", nextEp.optInt("number"));
                 if (watchedExact.contains(key + ":" + ns + ":" + ne)) continue;
@@ -389,32 +486,54 @@ final class NuvioProgress {
         return result;
     }
 
-    private static JSONObject findNextAired(List<JSONObject> eps, int season, int episode, long now) {
-        for (JSONObject ep : eps) {
+    private static JSONObject findNextAired(JSONArray values, int season, int episode, long now) {
+        if (values == null) return null;
+        JSONObject best = null;
+        int bestS = Integer.MAX_VALUE;
+        int bestE = Integer.MAX_VALUE;
+        int limit = Math.min(MAX_EPISODES, values.length());
+        for (int i = 0; i < limit; i++) {
+            JSONObject ep = values.optJSONObject(i);
+            if (ep == null) continue;
             int s = ep.optInt("season");
             int e = ep.optInt("episode", ep.optInt("number"));
-            if (s > season || (s == season && e > episode)) {
-                long rel = time(ep.optString("released"));
-                if (rel == 0 || rel <= now) return ep;
-                return null;
+            if (s <= 0 || e <= 0) continue;
+            if (s < season || (s == season && e <= episode)) continue;
+            if (best == null || s < bestS || (s == bestS && e < bestE)) {
+                best = ep;
+                bestS = s;
+                bestE = e;
             }
         }
-        return null;
+        if (best == null) return null;
+        long rel = time(best.optString("released"));
+        return (rel == 0 || rel <= now) ? best : null;
     }
 
-    private static List<JSONObject> episodes(JSONArray values) {
-        List<JSONObject> result = new ArrayList<>();
-        if (values != null) {
-            for (int i = 0; i < Math.min(10_000, values.length()); i++) {
-                JSONObject ep = values.optJSONObject(i);
-                if (ep != null && ep.optInt("season") > 0 && ep.optInt("episode", ep.optInt("number")) > 0) {
-                    result.add(ep);
-                }
+    private static JSONObject findNextUpcoming(JSONArray values, long now) {
+        if (values == null) return null;
+        JSONObject best = null;
+        long bestRel = Long.MAX_VALUE;
+        int bestS = Integer.MAX_VALUE;
+        int bestE = Integer.MAX_VALUE;
+        int limit = Math.min(MAX_EPISODES, values.length());
+        for (int i = 0; i < limit; i++) {
+            JSONObject ep = values.optJSONObject(i);
+            if (ep == null) continue;
+            int s = ep.optInt("season");
+            int e = ep.optInt("episode", ep.optInt("number"));
+            if (s <= 0 || e <= 0) continue;
+            long rel = time(ep.optString("released"));
+            if (rel <= now) continue;
+            if (best == null || rel < bestRel
+                    || (rel == bestRel && (s < bestS || (s == bestS && e < bestE)))) {
+                best = ep;
+                bestRel = rel;
+                bestS = s;
+                bestE = e;
             }
         }
-        result.sort(Comparator.comparingInt((JSONObject e) -> e.optInt("season"))
-                .thenComparingInt(e -> e.optInt("episode", e.optInt("number"))));
-        return result;
+        return best;
     }
 
     private static Item makeBaseItem(String id, String type, JSONObject lib, JSONObject meta, long engaged) throws Exception {

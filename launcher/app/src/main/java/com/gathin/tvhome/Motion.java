@@ -1,12 +1,53 @@
 package com.gathin.tvhome;
 
+import android.animation.ValueAnimator;
+import android.content.ContentResolver;
+import android.content.Context;
+import android.provider.Settings;
+
 import androidx.dynamicanimation.animation.SpringAnimation;
 import androidx.dynamicanimation.animation.SpringForce;
 
-/** Reduced motion (config.xml reduced_motion): the one spring and the one time limit every animation uses then. */
+/**
+ * Central motion policy combining Android TV system animation preferences
+ * ({@link ValueAnimator#areAnimatorsEnabled()} and {@link Settings.Global#ANIMATOR_DURATION_SCALE})
+ * with launcher configuration ({@link Config#reducedMotion} and {@link Config#animations}).
+ */
 final class Motion {
     static final int FOCUS_MS = 110;
     static final int PAGE_MS = 140;
+
+    static boolean isReduced(boolean animatorsEnabled, float animatorScale, boolean configReducedMotion) {
+        return configReducedMotion || !animatorsEnabled || animatorScale <= 0f;
+    }
+
+    static boolean allowsAnimations(boolean animatorsEnabled, float animatorScale,
+                                    boolean configAnimations, boolean configReducedMotion) {
+        return configAnimations && !isReduced(animatorsEnabled, animatorScale, configReducedMotion);
+    }
+
+    static boolean isReduced(Context context, Config config) {
+        boolean configReduced = config != null && config.reducedMotion;
+        return isReduced(ValueAnimator.areAnimatorsEnabled(), animatorDurationScale(context), configReduced);
+    }
+
+    static boolean allowsAnimations(Context context, Config config) {
+        boolean configAnimations = config == null || config.animations;
+        boolean configReduced = config != null && config.reducedMotion;
+        return allowsAnimations(ValueAnimator.areAnimatorsEnabled(), animatorDurationScale(context),
+                configAnimations, configReduced);
+    }
+
+    private static float animatorDurationScale(Context context) {
+        if (context == null) return 1f;
+        try {
+            ContentResolver resolver = context.getContentResolver();
+            if (resolver == null) return 1f;
+            return Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+        } catch (RuntimeException ignored) {
+            return 1f;
+        }
+    }
 
     /** Cancel an interrupted entrance without leaving an invisible or displaced page behind. */
     static void reset(android.view.View view) {

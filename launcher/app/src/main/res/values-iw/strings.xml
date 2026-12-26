@@ -172,4 +172,16 @@
     <string name="reco_discover">גילוי</string>
     <string name="reco_all_years">הצגת כל השנים</string>
     <string name="reco_recent_years">הצגת השנים האחרונות</string>
+    <string name="reco_tv_open">הצגת ערוצי אפליקציות הטלוויזיה</string>
+    <string name="ratings_settings">דירוגי סרטים וסדרות</string>
+    <string name="ratings_explain">המפתחות הם אופציונליים. MDBList מספק ציונים ומספרי הצבעות. TMDB מספק ציון, מספר הצבעות ומספר ביקורות כתובות באנגלית. בעת התמקדות בכותר, מזהה IMDb שלו נשלח לספקים שהוגדרו. המפתחות מוצפנים בטלוויזיה זו. כדי לשמור על המפתח הקיים יש להשאיר את השדה ריק.</string>
+    <string name="ratings_save">שמירה</string>
+    <string name="ratings_remove">הסרת מפתחות</string>
+    <string name="ratings_key_error">שמירת המפתח נכשלה. יש לבדוק אותו ולנסות שוב.</string>
+    <string name="ratings_saved">המפתחות נשמרו. הצגת הדירוגים תלויה בזמינות הספקים.</string>
+    <string name="ratings_votes">הצבעות</string>
+    <string name="ratings_mdb_hint">מפתח API של MDBList</string>
+    <string name="ratings_tmdb_hint">מפתח API או אסימון קריאה של TMDB</string>
+    <string name="ratings_reviews_en">ביקורות כתובות באנגלית</string>
+    <string name="ratings_reviews_short">ביקורות באנגלית</string>
 </resources>

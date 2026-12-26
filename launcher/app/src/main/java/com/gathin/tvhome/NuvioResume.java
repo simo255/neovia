@@ -15,13 +15,10 @@ import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.security.SecureRandom;
-import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -32,9 +29,6 @@ import java.util.function.LongSupplier;
 final class NuvioResume {
     interface ViewingListener { void changed(JSONObject viewing); }
     interface AddonsListener { void changed(List<String> addonBases, String fingerprint); }
-
-    private static final int PROFILE_ID = 1;
-    private static final long META_TTL_MS = 6 * 3_600_000L;
 
     private static final class SessionSnapshot {
         final NuvioSession.Token token;
@@ -70,20 +64,18 @@ final class NuvioResume {
     private final Handler mainHandler;
     private final Executor main;
     private final ExecutorService worker;
+    private final NuvioSyncCoordinator coordinator = new NuvioSyncCoordinator();
     private final ExecutorService pairing;
     private final LongSupplier elapsedClock;
-    private final Map<String, JSONObject> metaCache = new LinkedHashMap<>();
-    private final Map<String, Long> metaFetchedAt = new LinkedHashMap<>();
     private final AccountRefresh schedule = new AccountRefresh();
 
-    private NuvioSession.Token token;
+    private volatile NuvioSession.Token token;
     private String fingerprint = "";
     private volatile boolean closed;
-    private volatile int generation;
     private volatile int pairGeneration;
     private int pollCount;
     private long deadline;
-    private Future<?> task, pairTask;
+    private Future<?> pairTask;
     private Runnable listener, poll;
     private ViewingListener viewingListener;
     private AddonsListener addonsListener;
@@ -125,16 +117,17 @@ final class NuvioResume {
         if (closed || hydrating) return;
         hydrating = true;
         sessionPending = true;
-        int expected = generation;
+        int expected = coordinator.generation();
         worker.execute(() -> {
-            if (closed || generation != expected) return;
+            if (isStale(expected)) return;
             SessionSnapshot snapshot = loadSessionSnapshot();
             main.execute(() -> {
-                if (closed || generation != expected) return;
+                if (isStale(expected)) return;
                 hydrating = false;
                 hydrated = true;
                 token = snapshot.token;
                 fingerprint = snapshot.fingerprint;
+                coordinator.setToken(token, fingerprint);
                 sessionPending = snapshot.sessionPending;
                 viewing = snapshot.viewing;
                 watching = snapshot.watching;
@@ -231,7 +224,10 @@ final class NuvioResume {
         if (listener != null && hydrated) listener.changed(addonBases, fingerprint);
     }
 
-    boolean connected() { return token != null && token.valid(); }
+    boolean connected() {
+        NuvioSession.Token current = token;
+        return current != null && current.valid();
+    }
 
     String fingerprint() { return fingerprint; }
 
@@ -264,126 +260,71 @@ final class NuvioResume {
         loading = true;
         failed = false;
         publish();
-        int expected = generation;
         NuvioSession.Token currentToken = token;
         String currentFp = fingerprint;
         JSONObject previousViewing = viewing;
-        long now = System.currentTimeMillis();
-        task = worker.submit(() -> {
-            try {
-                NuvioSession.Token active = ensureFreshToken(currentToken);
-                if (active != currentToken) persistToken(expected, active);
+        List<String> previousAddons = new ArrayList<>(addonBases);
+        coordinator.startSync(currentToken, currentFp, previousViewing, previousAddons, new NuvioSyncCoordinator.Sink() {
+            @Override
+            public void persistToken(int expected, NuvioSession.Token next) {
+                NuvioResume.this.persistToken(expected, next);
+            }
 
-                JSONArray progressRows = callWithRefresh(active, t -> NuvioApi.watchProgress(t.accessToken, PROFILE_ID));
-                active = latestToken(active);
-                JSONArray watchedRows = callWithRefresh(active, t -> NuvioApi.watchedItems(t.accessToken, PROFILE_ID));
-                active = latestToken(active);
-                JSONArray libraryRows = callWithRefresh(active, t -> NuvioApi.library(t.accessToken, PROFILE_ID));
-                active = latestToken(active);
-                List<String> nextAddons = addonBases;
-                try {
-                    String owner = callWithRefresh(active, t -> NuvioApi.syncOwner(t.accessToken));
-                    active = latestToken(active);
-                    JSONArray addonRows = callWithRefresh(active, t -> NuvioApi.addons(t.accessToken, owner, PROFILE_ID));
-                    nextAddons = NuvioAddons.fromSupabase(addonRows);
-                } catch (Exception ignored) { /* Addon list failure must not discard Continue/Library sync. */ }
-
-                Map<String, JSONObject> libMap = NuvioProgress.libraryMap(libraryRows);
-                List<CatalogItem> nextLibMovies = NuvioProgress.libraryItems(libraryRows, "movie");
-                List<CatalogItem> nextLibShows = NuvioProgress.libraryItems(libraryRows, "series");
-
-                // Immediate movie exclusions before metadata lookups.
-                JSONObject movieViewing = NuvioViewing.update(previousViewing, watchedRows,
-                        java.util.Collections.emptyMap(), LocalDate.now());
-                boolean moviesChanged = !NuvioViewing.sameEvidence(previousViewing, movieViewing);
-                if (moviesChanged && persistViewing(expected, currentFp, movieViewing)) {
-                    main.execute(() -> {
-                        if (closed || generation != expected) return;
-                        viewing = movieViewing;
-                        if (viewingListener != null) viewingListener.changed(viewing);
-                    });
-                }
-
-                Map<String, JSONObject> meta = new LinkedHashMap<>();
-                for (NuvioProgress.Lookup lookup : NuvioProgress.lookups(progressRows, watchedRows, libMap, now)) {
-                    if (Thread.currentThread().isInterrupted()) return;
-                    String key = lookup.key();
-                    try {
-                        Long fetched = metaFetchedAt.get(key);
-                        if (!metaCache.containsKey(key) || fetched == null || now - fetched >= META_TTL_MS) {
-                            JSONObject fetchedMeta = NuvioApi.meta(lookup.type, lookup.id);
-                            if (fetchedMeta != null) {
-                                metaCache.put(key, fetchedMeta);
-                                metaFetchedAt.put(key, now);
-                                while (metaCache.size() > 48) {
-                                    String first = metaCache.keySet().iterator().next();
-                                    metaCache.remove(first);
-                                    metaFetchedAt.remove(first);
-                                }
-                            }
-                        }
-                        if (metaCache.containsKey(key)) meta.put(key, metaCache.get(key));
-                    } catch (InterruptedException interrupted) {
-                        return;
-                    } catch (Exception ignored) {
-                        if (metaCache.containsKey(key)) meta.put(key, metaCache.get(key));
-                    }
-                }
-
-                List<NuvioProgress.Item> nextWatching = NuvioProgress.build(progressRows, watchedRows, libMap, meta, false, now);
-                List<NuvioProgress.Item> nextUpcoming = NuvioProgress.build(progressRows, watchedRows, libMap, meta, true, now);
-                JSONObject nextViewing = NuvioViewing.update(movieViewing, watchedRows, meta, LocalDate.now());
-                boolean seriesChanged = !NuvioViewing.sameEvidence(movieViewing, nextViewing);
-
-                JSONObject resumeJson = new JSONObject()
-                        .put("watching", NuvioProgress.json(nextWatching))
-                        .put("upcoming", NuvioProgress.json(nextUpcoming))
-                        .put("synced_at", now);
-                JSONObject libJson = new JSONObject()
-                        .put("movies", CatalogItem.json(nextLibMovies))
-                        .put("shows", CatalogItem.json(nextLibShows))
-                        .put("synced_at", now);
-                JSONObject addonsJson = new JSONObject()
-                        .put("bases", new JSONArray(nextAddons))
-                        .put("synced_at", now);
-
+            @Override
+            public void onStage2(int expected, NuvioSyncCoordinator.Stage2Result r) {
                 synchronized (session) {
-                    if (closed || generation != expected) return;
-                    try { if (seriesChanged) session.viewingCache(currentFp, nextViewing); } catch (Exception ignored) { }
-                    try { session.resumeCache(currentFp, resumeJson); } catch (Exception ignored) { }
-                    try { session.libraryCache(currentFp, libJson); } catch (Exception ignored) { }
-                    try { session.addonsCache(currentFp, addonsJson); } catch (Exception ignored) { }
+                    if (isStale(expected)) return;
+                    try { if (r.moviesChanged) session.viewingCache(currentFp, r.movieViewing); } catch (Exception ignored) { }
+                    try { session.libraryCache(currentFp, r.libraryJson); } catch (Exception ignored) { }
+                    try { session.addonsCache(currentFp, r.addonsJson); } catch (Exception ignored) { }
                 }
-
-                List<String> finalAddons = nextAddons;
-                boolean addonsChanged = !finalAddons.equals(addonBases);
-                NuvioSession.Token finalToken = active;
                 main.execute(() -> {
-                    if (closed || generation != expected) return;
-                    token = finalToken;
-                    watching = nextWatching;
-                    upcoming = nextUpcoming;
-                    libraryMovies = nextLibMovies;
-                    libraryShows = nextLibShows;
-                    addonBases = finalAddons;
-                    syncedAt = now;
-                    librarySyncedAt = now;
-                    loading = false;
-                    failed = false;
-                    expired = false;
-                    schedule.succeeded();
-                    if (seriesChanged) {
-                        viewing = nextViewing;
+                    if (isStale(expected)) return;
+                    token = r.token;
+                    libraryMovies = r.libraryMovies;
+                    libraryShows = r.libraryShows;
+                    addonBases = r.addonBases;
+                    librarySyncedAt = r.syncedAt;
+                    if (r.moviesChanged) {
+                        viewing = r.movieViewing;
                         if (viewingListener != null) viewingListener.changed(viewing);
                     }
-                    if ((addonsChanged || trigger == AccountRefresh.Trigger.FORCE) && addonsListener != null) {
+                    if ((r.addonsChanged || trigger == AccountRefresh.Trigger.FORCE) && addonsListener != null) {
                         addonsListener.changed(addonBases, fingerprint);
                     }
                     publish();
                 });
-            } catch (Exception failure) {
+            }
+
+            @Override
+            public void onStage3(int expected, NuvioSyncCoordinator.Stage3Result r) {
+                synchronized (session) {
+                    if (isStale(expected)) return;
+                    try { if (r.seriesChanged) session.viewingCache(currentFp, r.nextViewing); } catch (Exception ignored) { }
+                    try { session.resumeCache(currentFp, r.resumeJson); } catch (Exception ignored) { }
+                }
                 main.execute(() -> {
-                    if (closed || generation != expected) return;
+                    if (isStale(expected)) return;
+                    token = r.token;
+                    watching = r.watching;
+                    upcoming = r.upcoming;
+                    syncedAt = r.syncedAt;
+                    loading = false;
+                    failed = false;
+                    expired = false;
+                    schedule.succeeded();
+                    if (r.seriesChanged) {
+                        viewing = r.nextViewing;
+                        if (viewingListener != null) viewingListener.changed(viewing);
+                    }
+                    publish();
+                });
+            }
+
+            @Override
+            public void onFailure(int expected, Exception failure) {
+                main.execute(() -> {
+                    if (isStale(expected)) return;
                     loading = false;
                     failed = true;
                     int code = failure instanceof NuvioApi.Failure ? ((NuvioApi.Failure) failure).code : -1;
@@ -399,54 +340,25 @@ final class NuvioResume {
         });
     }
 
-    private interface ApiCall<T> { T run(NuvioSession.Token t) throws Exception; }
-
-    private NuvioSession.Token ensureFreshToken(NuvioSession.Token current) throws Exception {
-        if (!current.expiredSoon(System.currentTimeMillis())) return current;
-        JSONObject refreshed = NuvioApi.refreshToken(current.refreshToken);
-        return NuvioSession.Token.fromExchange(refreshed, current.userId, System.currentTimeMillis());
-    }
-
-    private NuvioSession.Token latestToken(NuvioSession.Token fallback) {
-        return token != null && token.valid() ? token : fallback;
-    }
-
-    private <T> T callWithRefresh(NuvioSession.Token initial, ApiCall<T> call) throws Exception {
-        NuvioSession.Token current = latestToken(initial);
-        try {
-            return call.run(current);
-        } catch (NuvioApi.Failure failure) {
-            if (!NuvioApi.isJwtExpired(failure)) throw failure;
-            JSONObject refreshed = NuvioApi.refreshToken(current.refreshToken);
-            NuvioSession.Token next = NuvioSession.Token.fromExchange(refreshed, current.userId, System.currentTimeMillis());
-            persistToken(generation, next);
-            return call.run(next);
-        }
+    private boolean isStale(int expected) {
+        return closed || coordinator.isStale(expected);
     }
 
     private void persistToken(int expected, NuvioSession.Token next) {
         synchronized (session) {
-            if (closed || generation != expected) return;
+            if (isStale(expected)) return;
             try { session.save(next, false); } catch (Exception ignored) { }
             token = next;
         }
     }
 
-    private boolean persistViewing(int expected, String fp, JSONObject data) {
-        synchronized (session) {
-            if (closed || generation != expected) return false;
-            try { session.viewingCache(fp, data); } catch (Exception ignored) { }
-            return true;
-        }
-    }
-
     void disconnect() {
-        int expected = ++generation;
+        coordinator.cancelAndClearAccount();
+        int expected = coordinator.generation();
         hydrating = false;
         hydrated = true;
         pendingRefresh = null;
         pause();
-        if (task != null) task.cancel(true);
         sessionPending = false;
         token = null;
         fingerprint = "";
@@ -465,7 +377,7 @@ final class NuvioResume {
         if (!closed) {
             worker.execute(() -> {
                 synchronized (session) {
-                    if (closed || generation != expected) return;
+                    if (isStale(expected)) return;
                     session.clear();
                 }
             });
@@ -578,10 +490,10 @@ final class NuvioResume {
                         synchronized (session) {
                             if (closed || expected != pairGeneration) return;
                             session.save(next, true);
+                            coordinator.resetAccount(next);
                         }
                         main.execute(() -> {
                             if (!currentPair(expected)) return;
-                            generation++;
                             hydrating = false;
                             hydrated = true;
                             pendingRefresh = null;
@@ -634,12 +546,12 @@ final class NuvioResume {
 
     void close() {
         closed = true;
-        generation++;
         pause();
         listener = null;
         viewingListener = null;
         addonsListener = null;
         worker.shutdownNow();
+        coordinator.close();
         pairing.shutdownNow();
     }
 }

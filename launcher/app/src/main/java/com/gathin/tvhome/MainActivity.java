@@ -218,6 +218,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private float glassScrollShift;
     private int glassCardW;   // width of the tile the glass was last fitted to
     private boolean glassShown;
+    private final GlassRefit glassRefit = new GlassRefit();
+    private final Runnable glassRefitRunnable = () -> {
+        if (glassRefit.consume()) refitGlass();
+    };
     private final Rect tileRect = new Rect();
     private final Rect revealRect = new Rect();
     // Static so they survive the activity being destroyed while another app is open (low-memory TVs,
@@ -542,6 +546,17 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 else parent.smoothScrollBy(0, dy);
                 return true;
             }
+
+            @Override
+            public void onLayoutCompleted(RecyclerView.State state) {
+                super.onLayoutCompleted(state);
+                // A child can move during a RecyclerView layout without the grid itself resizing or
+                // scrolling (for example when the Home padding settles after returning from an app).
+                // Sync once after child layout completes instead of polling before every frame.
+                GlassRefit.LayoutAction action = glassRefit.onLayoutCompleted(appGridVisible(), grid.hasFocus());
+                if (action == GlassRefit.LayoutAction.HIDE) hideGlass();
+                else if (action == GlassRefit.LayoutAction.SCHEDULE) grid.post(glassRefitRunnable);
+            }
         });
         ((GridLayoutManager) grid.getLayoutManager()).setSpanSizeLookup(new GridLayoutManager.SpanSizeLookup() {
             @Override public int getSpanSize(int position) { return adapter != null && adapter.isLibraryAt(position) ? COLUMNS : 1; }
@@ -645,16 +660,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             updateHomeClip();
             // Cold start or column count > 4: the first focus can run before the grid has its final width or
             // padding, leaving the glass at the XML design size until a key is pressed.
-            grid.post(this::refitGlass);
-        });
-
-        // A child can move during a RecyclerView layout without the grid itself resizing or
-        // scrolling (for example when the Home padding settles after returning from an app).
-        // Check after child layout, before drawing, so an unchanged focus cannot leave stale glass.
-        grid.getViewTreeObserver().addOnPreDrawListener(() -> {
-            if (!appGridVisible() || !grid.hasFocus()) hideGlass();
-            else if (glassShown) refitGlass();
-            return true;
+            scheduleGlassRefit();
         });
 
         // Keep the glass glued to its tile while the grid scrolls.
@@ -1795,12 +1801,23 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         }
     }
 
+    private void scheduleGlassRefit() {
+        if (glassRefit.schedule()) {
+            grid.post(glassRefitRunnable);
+        }
+    }
+
     /** Refits the glass to the focused holder once the grid layout and tile dimensions settle. */
     private void refitGlass() {
-        if (isDestroyed() || !appGridVisible() || adapter.appCount() == 0 || libraryFocusPending) return;
+        if (isDestroyed()) return;
+        if (!appGridVisible() || !grid.hasFocus()) {
+            hideGlass();
+            return;
+        }
+        if (adapter.appCount() == 0 || libraryFocusPending) return;
         int pos = Math.max(0, Math.min(lastFocused, adapter.appCount() - 1));
         RecyclerView.ViewHolder vh = grid.findViewHolderForAdapterPosition(pos);
-        View card = vh == null ? null : vh.itemView.findViewById(R.id.card);
+        View card = vh instanceof AppAdapter.Holder ? ((AppAdapter.Holder) vh).card : null;
         if (card == null || card.getWidth() <= 0 || !card.isFocused()) return;
         float pad = 6f * density;
         float scale = adapter.focusScale();
@@ -1813,9 +1830,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 - (advancedEffects ? 4f * density : 0f);
         // Compare the destination, not the animated position: the spring must remain free to
         // glide between tiles, while layout moves of the same-sized tile still retarget it.
-        if (!glassShown || card.getWidth() != glassCardW || glass.getWidth() != w || glass.getHeight() != h) {
-            onTileFocused(pos, card);
-        } else if (Math.abs(x - glassTargetX) > 0.5f || Math.abs(y - glassTargetY) > 0.5f) {
+        if (GlassRefit.needsRefit(glassShown, card.getWidth(), glassCardW,
+                glass.getWidth(), glass.getHeight(), w, h,
+                glassTargetX, glassTargetY, x, y)) {
             onTileFocused(pos, card);
         }
     }
@@ -2158,6 +2175,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     private void hideGlass() {
         glassShown = false;
+        glassRefit.cancel();
+        if (grid != null) grid.removeCallbacks(glassRefitRunnable);
         // Cancel even if already marked hidden: a reload can clear that flag while an
         // earlier fade-in still owns alpha. Never let a dock outline linger over posters.
         glass.animate().cancel();

@@ -651,10 +651,8 @@ final class SceneLibreView extends FrameLayout {
         else refreshBrowse();
         repository.refresh(CatalogSource.RECENT, false);
         repository.refresh(CatalogSource.TRENDING, false);
-        if (nuvio.connected()) {
-            nuvio.refresh(AccountRefresh.Trigger.FOREGROUND);
-            repository.refresh(CatalogSource.NUVIO_CATALOGS, false);
-        }
+        nuvio.refresh(AccountRefresh.Trigger.FOREGROUND);
+        repository.refresh(CatalogSource.NUVIO_CATALOGS, false);
         tv.refresh(false);
         post(() -> {
             if (!closed && !hasFocus()) focusStage();

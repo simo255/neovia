@@ -3,64 +3,105 @@ package com.gathin.tvhome;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
-import android.util.AtomicFile;
 import org.json.JSONArray;
 import org.json.JSONObject;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.LongSupplier;
 
 /** Opt-in foreground outbox that pushes watched/finished choices to Nuvio Supabase. */
 final class FeedbackSync {
     private static final int PROFILE_ID = 1;
+    private static final int MAX_BYTES = 512_000;
     private static final class NoSession extends Exception { }
     private static final class ConnectionChanged extends Exception { }
 
     interface Listener { void status(int message); }
 
     private final Context context;
-    private final AtomicFile file;
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final Handler main = new Handler(Looper.getMainLooper());
+    private final NuvioSession.FileStore store;
+    private final ExecutorService worker;
+    private final Executor main;
     private final Listener listener;
-    private volatile boolean enabled, closed, running;
-    private volatile int lastMessage;
-    private JSONObject state;
+    private final LongSupplier elapsedClock;
+    private volatile File noBackupDir;
+    private volatile boolean enabled, closed, running, hydrated;
+    private volatile int lastMessage = R.string.reco_sync_off;
+    private JSONObject state = new JSONObject();
     private long attempted;
     private volatile int revision;
 
     FeedbackSync(Context context, Listener listener) {
-        this.context = context.getApplicationContext();
+        this(context.getApplicationContext(), null, NuvioSession.ATOMIC_STORE,
+                Executors.newSingleThreadExecutor(), new Handler(Looper.getMainLooper())::post,
+                listener, android.os.SystemClock::elapsedRealtime);
+    }
+
+    FeedbackSync(File dir, NuvioSession.FileStore store, ExecutorService worker, Executor main,
+                 Listener listener, LongSupplier elapsedClock) {
+        this(null, dir, store == null ? NuvioSession.ATOMIC_STORE : store,
+                worker, main, listener, elapsedClock);
+    }
+
+    private FeedbackSync(Context context, File dir, NuvioSession.FileStore store,
+                         ExecutorService worker, Executor main, Listener listener,
+                         LongSupplier elapsedClock) {
+        this.context = context;
+        this.noBackupDir = dir;
+        this.store = store;
+        this.worker = worker;
+        this.main = main;
         this.listener = listener;
-        File dir = context.getNoBackupFilesDir();
-        File legacy = new File(dir, "stremio-feedback-outbox.json");
-        if (legacy.exists()) legacy.delete();
-        file = new AtomicFile(new File(dir, "nuvio-feedback-outbox.json"));
-        try {
-            if (file.getBaseFile().length() > 512_000) throw new Exception("Outbox limit");
-            try (InputStream in = file.openRead(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-                byte[] bytes = new byte[4096];
-                int n;
-                while ((n = in.read(bytes)) != -1) {
-                    if (out.size() + n > 512_000) throw new Exception("Outbox limit");
-                    out.write(bytes, 0, n);
-                }
-                state = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
-            }
-            enabled = state.optBoolean("enabled");
-        } catch (Exception ignored) {
-            state = new JSONObject();
+        this.elapsedClock = elapsedClock;
+        hydrate();
+    }
+
+    private File dir() {
+        File dir = noBackupDir;
+        if (dir == null) {
+            dir = context.getNoBackupFilesDir();
+            noBackupDir = dir;
         }
-        lastMessage = !enabled ? R.string.reco_sync_off
-                : state.optJSONObject("pending") != null && state.optJSONObject("pending").length() > 0
-                ? R.string.reco_sync_pending : R.string.reco_sync_done;
+        return dir;
+    }
+
+    private File outboxFile() {
+        return new File(dir(), "nuvio-feedback-outbox.json");
+    }
+
+    private void hydrate() {
+        if (closed) return;
+        worker.execute(() -> {
+            if (closed) return;
+            File base = dir();
+            File legacy = new File(base, "stremio-feedback-outbox.json");
+            if (store.exists(legacy)) store.delete(legacy);
+            JSONObject loaded = new JSONObject();
+            boolean loadedEnabled = false;
+            try {
+                File outbox = new File(base, "nuvio-feedback-outbox.json");
+                if (store.exists(outbox) && store.length(outbox) <= MAX_BYTES) {
+                    byte[] raw = store.read(outbox, MAX_BYTES);
+                    loaded = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+                    loadedEnabled = loaded.optBoolean("enabled");
+                }
+            } catch (Exception ignored) {
+                loaded = new JSONObject();
+                loadedEnabled = false;
+            }
+            state = loaded;
+            enabled = loadedEnabled;
+            lastMessage = !loadedEnabled ? R.string.reco_sync_off
+                    : state.optJSONObject("pending") != null && state.optJSONObject("pending").length() > 0
+                    ? R.string.reco_sync_pending : R.string.reco_sync_done;
+            hydrated = true;
+        });
     }
 
     boolean enabled() { return enabled; }
@@ -70,7 +111,7 @@ final class FeedbackSync {
         int version = ++revision;
         execute(() -> {
             if (version != revision || closed) return;
-            NuvioSession session = new NuvioSession(context);
+            NuvioSession session = createSession();
             NuvioSession.Token token = requireToken(session);
             String owner = token.fingerprint();
             if (!owner.equals(state.optString("account"))) state = new JSONObject().put("account", owner);
@@ -87,6 +128,7 @@ final class FeedbackSync {
         enabled = false;
         revision++;
         execute(() -> {
+            enabled = false;
             state.put("enabled", false).put("pending", new JSONObject());
             save();
             report(R.string.reco_sync_off);
@@ -94,9 +136,10 @@ final class FeedbackSync {
     }
 
     void choice(JSONObject choice) {
-        if (!enabled) return;
+        if (hydrated && !enabled) return;
         revision++;
         execute(() -> {
+            if (!enabled) return;
             if (FeedbackSyncPolicy.actions(choice.optString("decision")).length == 0) {
                 enqueue(choice);
                 if (pending().length() == 0) {
@@ -108,7 +151,7 @@ final class FeedbackSync {
             }
             enqueue(choice);
             save();
-            NuvioSession session = new NuvioSession(context);
+            NuvioSession session = createSession();
             NuvioSession.Token token = requireToken(session);
             checkOwner(token);
             drain(session, token);
@@ -124,16 +167,20 @@ final class FeedbackSync {
     }
 
     void retry() {
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (!enabled || running || now - attempted < 60_000) return;
+        long now = elapsedClock.getAsLong();
+        if ((hydrated && !enabled) || running || now - attempted < 60_000) return;
         attempted = now;
         execute(() -> {
-            if (pending().length() == 0) return;
-            NuvioSession session = new NuvioSession(context);
+            if (!enabled || pending().length() == 0) return;
+            NuvioSession session = createSession();
             NuvioSession.Token token = requireToken(session);
             checkOwner(token);
             drain(session, token);
         });
+    }
+
+    private NuvioSession createSession() {
+        return context != null ? new NuvioSession(context) : new NuvioSession(dir(), store);
     }
 
     private NuvioSession.Token requireToken(NuvioSession session) throws Exception {
@@ -224,16 +271,7 @@ final class FeedbackSync {
 
     private void save() throws Exception {
         byte[] bytes = state.toString().getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > 512_000) throw new Exception("Outbox limit");
-        FileOutputStream out = null;
-        try {
-            out = file.startWrite();
-            out.write(bytes);
-            file.finishWrite(out);
-        } catch (Exception failure) {
-            if (out != null) file.failWrite(out);
-            throw failure;
-        }
+        store.write(outboxFile(), bytes, MAX_BYTES);
     }
 
     private interface Work { void run() throws Exception; }
@@ -270,7 +308,7 @@ final class FeedbackSync {
 
     private void report(int message) {
         lastMessage = message;
-        main.post(() -> { if (!closed) listener.status(message); });
+        main.execute(() -> { if (!closed) listener.status(message); });
     }
 
     void close() {

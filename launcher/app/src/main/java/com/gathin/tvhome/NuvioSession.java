@@ -4,7 +4,6 @@ import android.content.Context;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.AtomicFile;
-import android.util.Base64;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -13,6 +12,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.MessageDigest;
+import java.util.Base64;
 import java.util.Iterator;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -74,29 +74,96 @@ final class NuvioSession {
         Unavailable(Throwable cause) { super(cause); }
     }
 
-    private final File noBackupDir;
-    private final AtomicFile auth, resumeCache, viewingCache, libraryCache, addonsCache;
+    interface FileStore {
+        boolean exists(File file);
+        long length(File file);
+        byte[] read(File file, int limit) throws Exception;
+        void write(File file, byte[] bytes, int limit) throws Exception;
+        void delete(File file);
+    }
+
+    static final FileStore ATOMIC_STORE = new FileStore() {
+        @Override public boolean exists(File file) { return file.exists(); }
+        @Override public long length(File file) { return file.length(); }
+        @Override public byte[] read(File file, int limit) throws Exception {
+            AtomicFile atomic = new AtomicFile(file);
+            try (InputStream in = atomic.openRead(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[4096];
+                int count;
+                while ((count = in.read(buffer)) != -1) {
+                    if (out.size() + count > limit) throw new Exception("Cache limit");
+                    out.write(buffer, 0, count);
+                }
+                return out.toByteArray();
+            }
+        }
+        @Override public void write(File file, byte[] bytes, int limit) throws Exception {
+            if (bytes.length > limit) throw new Exception("Cache limit");
+            AtomicFile atomic = new AtomicFile(file);
+            FileOutputStream out = null;
+            try {
+                out = atomic.startWrite();
+                out.write(bytes);
+                atomic.finishWrite(out);
+            } catch (Exception failure) {
+                if (out != null) atomic.failWrite(out);
+                throw failure;
+            }
+        }
+        @Override public void delete(File file) {
+            new AtomicFile(file).delete();
+        }
+    };
+
+    interface KeySupplier {
+        SecretKey get() throws Exception;
+    }
+
+    private final Context appContext;
+    private final FileStore store;
+    private final KeySupplier keySupplier;
+    private volatile File noBackupDir;
 
     NuvioSession(Context context) {
-        noBackupDir = context.getNoBackupFilesDir();
-        auth = new AtomicFile(new File(noBackupDir, "nuvio-session.json"));
-        resumeCache = new AtomicFile(new File(noBackupDir, "nuvio-resume-cache.json"));
-        viewingCache = new AtomicFile(new File(noBackupDir, "nuvio-viewing-cache.json"));
-        libraryCache = new AtomicFile(new File(noBackupDir, "nuvio-library-cache.json"));
-        addonsCache = new AtomicFile(new File(noBackupDir, "nuvio-addons-cache.json"));
-        cleanLegacyFiles();
+        this.appContext = context.getApplicationContext();
+        this.store = ATOMIC_STORE;
+        this.keySupplier = NuvioSession::key;
+    }
+
+    NuvioSession(File noBackupDir, FileStore store) {
+        this(noBackupDir, store, NuvioSession::key);
+    }
+
+    NuvioSession(File noBackupDir, FileStore store, KeySupplier keySupplier) {
+        this.appContext = null;
+        this.noBackupDir = noBackupDir;
+        this.store = store == null ? ATOMIC_STORE : store;
+        this.keySupplier = keySupplier == null ? NuvioSession::key : keySupplier;
+    }
+
+    private File dir() {
+        File dir = noBackupDir;
+        if (dir == null) {
+            dir = appContext.getNoBackupFilesDir();
+            noBackupDir = dir;
+        }
+        return dir;
+    }
+
+    private File file(String name) {
+        return new File(dir(), name);
     }
 
     Token load() throws Unavailable {
-        File file = auth.getBaseFile();
-        if (!file.exists()) return null;
-        if (file.length() > 32_000) { clear(); return null; }
+        File auth = file("nuvio-session.json");
+        if (!store.exists(auth)) return null;
+        if (store.length(auth) > 32_000) { clear(); return null; }
         try {
             JSONObject stored = read(auth, 32_000);
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, key(),
-                    new GCMParameterSpec(128, Base64.decode(stored.getString("iv"), Base64.NO_WRAP)));
-            String raw = new String(cipher.doFinal(Base64.decode(stored.getString("data"), Base64.NO_WRAP)),
+            cipher.init(Cipher.DECRYPT_MODE, keySupplier.get(),
+                    new GCMParameterSpec(128, Base64.getDecoder().decode(stored.getString("iv"))));
+            String raw = new String(cipher.doFinal(Base64.getDecoder().decode(stored.getString("data"))),
                     StandardCharsets.UTF_8);
             JSONObject payload = new JSONObject(raw);
             Token token = new Token(
@@ -115,60 +182,61 @@ final class NuvioSession {
     synchronized void save(Token token, boolean clearCaches) throws Exception {
         if (token == null || !token.valid()) throw new IllegalArgumentException("Invalid Nuvio session");
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.ENCRYPT_MODE, key());
+        cipher.init(Cipher.ENCRYPT_MODE, keySupplier.get());
         byte[] encrypted = cipher.doFinal(token.toJson().toString().getBytes(StandardCharsets.UTF_8));
-        write(auth, new JSONObject()
-                .put("iv", Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP))
-                .put("data", Base64.encodeToString(encrypted, Base64.NO_WRAP)), 32_000);
+        write(file("nuvio-session.json"), new JSONObject()
+                .put("iv", Base64.getEncoder().encodeToString(cipher.getIV()))
+                .put("data", Base64.getEncoder().encodeToString(encrypted)), 32_000);
         if (clearCaches) {
-            resumeCache.delete();
-            viewingCache.delete();
-            libraryCache.delete();
-            addonsCache.delete();
+            store.delete(file("nuvio-resume-cache.json"));
+            store.delete(file("nuvio-viewing-cache.json"));
+            store.delete(file("nuvio-library-cache.json"));
+            store.delete(file("nuvio-addons-cache.json"));
         }
     }
 
-    JSONObject resumeCache(String fingerprint) throws Exception { return readBound(resumeCache, fingerprint, 512_000); }
-    synchronized void resumeCache(String fingerprint, JSONObject data) throws Exception { writeBound(resumeCache, fingerprint, data, 512_000); }
+    JSONObject resumeCache(String fingerprint) throws Exception { return readBound(file("nuvio-resume-cache.json"), fingerprint, 512_000); }
+    synchronized void resumeCache(String fingerprint, JSONObject data) throws Exception { writeBound(file("nuvio-resume-cache.json"), fingerprint, data, 512_000); }
 
-    JSONObject viewingCache(String fingerprint) throws Exception { return readBound(viewingCache, fingerprint, 2_000_000); }
-    synchronized void viewingCache(String fingerprint, JSONObject data) throws Exception { writeBound(viewingCache, fingerprint, data, 2_000_000); }
+    JSONObject viewingCache(String fingerprint) throws Exception { return readBound(file("nuvio-viewing-cache.json"), fingerprint, 2_000_000); }
+    synchronized void viewingCache(String fingerprint, JSONObject data) throws Exception { writeBound(file("nuvio-viewing-cache.json"), fingerprint, data, 2_000_000); }
 
-    JSONObject libraryCache(String fingerprint) throws Exception { return readBound(libraryCache, fingerprint, 2_000_000); }
-    synchronized void libraryCache(String fingerprint, JSONObject data) throws Exception { writeBound(libraryCache, fingerprint, data, 2_000_000); }
+    JSONObject libraryCache(String fingerprint) throws Exception { return readBound(file("nuvio-library-cache.json"), fingerprint, 2_000_000); }
+    synchronized void libraryCache(String fingerprint, JSONObject data) throws Exception { writeBound(file("nuvio-library-cache.json"), fingerprint, data, 2_000_000); }
 
-    JSONObject addonsCache(String fingerprint) throws Exception { return readBound(addonsCache, fingerprint, 256_000); }
-    synchronized void addonsCache(String fingerprint, JSONObject data) throws Exception { writeBound(addonsCache, fingerprint, data, 256_000); }
+    JSONObject addonsCache(String fingerprint) throws Exception { return readBound(file("nuvio-addons-cache.json"), fingerprint, 256_000); }
+    synchronized void addonsCache(String fingerprint, JSONObject data) throws Exception { writeBound(file("nuvio-addons-cache.json"), fingerprint, data, 256_000); }
 
     synchronized void clear() {
-        auth.delete();
-        resumeCache.delete();
-        viewingCache.delete();
-        libraryCache.delete();
-        addonsCache.delete();
+        store.delete(file("nuvio-session.json"));
+        store.delete(file("nuvio-resume-cache.json"));
+        store.delete(file("nuvio-viewing-cache.json"));
+        store.delete(file("nuvio-library-cache.json"));
+        store.delete(file("nuvio-addons-cache.json"));
         cleanLegacyFiles();
     }
 
-    private void cleanLegacyFiles() {
+    void cleanLegacyFiles() {
         String[] legacy = {
                 "stremio-session.json",
                 "stremio-resume-cache.json",
                 "stremio-viewing-cache.json",
                 "stremio-feedback-outbox.json"
         };
+        File base = dir();
         for (String name : legacy) {
-            File f = new File(noBackupDir, name);
-            if (f.exists()) f.delete();
+            File f = new File(base, name);
+            if (store.exists(f)) store.delete(f);
         }
     }
 
-    private static JSONObject readBound(AtomicFile file, String fingerprint, int limit) throws Exception {
+    private JSONObject readBound(File file, String fingerprint, int limit) throws Exception {
         JSONObject stored = read(file, limit);
         if (!fingerprint.equals(stored.optString("account"))) throw new Exception("Different session");
         return stored;
     }
 
-    private static void writeBound(AtomicFile file, String fingerprint, JSONObject data, int limit) throws Exception {
+    private void writeBound(File file, String fingerprint, JSONObject data, int limit) throws Exception {
         JSONObject copy = new JSONObject();
         for (Iterator<String> keys = data.keys(); keys.hasNext(); ) {
             String key = keys.next();
@@ -191,34 +259,15 @@ final class NuvioSession {
     }
 
     static String hash(String value) throws Exception {
-        return Base64.encodeToString(
-                MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)),
-                Base64.NO_WRAP);
+        return Base64.getEncoder().encodeToString(
+                MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
     }
 
-    private static JSONObject read(AtomicFile file, int limit) throws Exception {
-        try (InputStream in = file.openRead(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[4096];
-            int count;
-            while ((count = in.read(buffer)) != -1) {
-                if (out.size() + count > limit) throw new Exception("Cache limit");
-                out.write(buffer, 0, count);
-            }
-            return new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
-        }
+    private JSONObject read(File file, int limit) throws Exception {
+        return new JSONObject(new String(store.read(file, limit), StandardCharsets.UTF_8));
     }
 
-    private static void write(AtomicFile file, JSONObject value, int limit) throws Exception {
-        byte[] bytes = value.toString().getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > limit) throw new Exception("Cache limit");
-        FileOutputStream out = null;
-        try {
-            out = file.startWrite();
-            out.write(bytes);
-            file.finishWrite(out);
-        } catch (Exception failure) {
-            if (out != null) file.failWrite(out);
-            throw failure;
-        }
+    private void write(File file, JSONObject value, int limit) throws Exception {
+        store.write(file, value.toString().getBytes(StandardCharsets.UTF_8), limit);
     }
 }

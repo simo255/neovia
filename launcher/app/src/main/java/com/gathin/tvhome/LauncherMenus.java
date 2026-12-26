@@ -29,8 +29,12 @@ final class LauncherMenus {
     private Runnable recommendations;
     private Runnable vpnLocation;
     private Runnable wallpaper;
+    private Runnable launcherSettings;
+    private Runnable reorder;
     void setVpnLocation(Runnable action) { vpnLocation = action; }
     void setWallpaper(Runnable action) { wallpaper = action; }
+    void setLauncherSettings(Runnable action) { launcherSettings = action; }
+    void setReorder(Runnable action) { reorder = action; }
 
     void setRecommendations(Runnable recommendations) { this.recommendations = recommendations; }
 
@@ -64,6 +68,8 @@ final class LauncherMenus {
         if (wallpaper != null) add(labels, actions, R.string.home_wallpaper_controls, wallpaper);
         add(labels, actions, R.string.edit_dock, this::showDockEditor);
         add(labels, actions, R.string.hidden_apps_menu, this::showHiddenApps);
+        if (reorder != null) add(labels, actions, R.string.reorder, reorder);
+        if (launcherSettings != null) add(labels, actions, R.string.launcher_settings, launcherSettings);
         add(labels, actions, R.string.quick_network, () -> openFirst(
                 tvIntent(Settings.ACTION_WIFI_SETTINGS), new Intent(Settings.ACTION_WIFI_SETTINGS)));
         add(labels, actions, R.string.quick_bluetooth, this::openBluetooth);

@@ -617,6 +617,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         preferences = new LauncherPreferences(this, COLUMNS, cfg.dockApps);
         adapter = new AppAdapter(this, this, COLUMNS, cfg, preferences);
         menus = new LauncherMenus(this, preferences, adapter, this::refreshApps, this::showInputs, cfg.vpnApp, cfg.refinedHome);
+        menus.setLauncherSettings(() -> startActivityForResult(
+                new Intent(this, LauncherSettingsActivity.class), LAUNCHER_SETTINGS_REQUEST));
+        menus.setReorder(this::toggleReorder);
         if (wallpaperPlayer.available()) menus.setWallpaper(this::showWallpaperControls);
         if (vpnLocationEnabled) menus.setVpnLocation(this::showVpnLocationAccess);
         if (cfg.refinedHome) refinedBottomMask = HomeAppearance.apply(this, cfg.backgroundColor);
@@ -1459,13 +1462,22 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (handleSettingsKey(event)) return true;
-        if (tileMenuEnabled && !reordering && openPopup == null && cardPrompt == null
-                && event.getKeyCode() == KeyEvent.KEYCODE_MENU) {
+        if (reordering && ContextMenuKeys.isContextMenuKey(event.getKeyCode())) return true;
+        if (!reordering && openPopup == null && cardPrompt == null
+                && ContextMenuKeys.isContextMenuKey(event.getKeyCode())) {
             int position = focusedTilePosition();
-            if (position >= 0 && position < adapter.appCount()
-                    && !getPackageName().equals(adapter.packageAt(position))) {
-                if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
-                    onTileLongPress(position, getCurrentFocus());
+            if (position >= 0 && position < adapter.appCount()) {
+                if (getPackageName().equals(adapter.packageAt(position))) return true;
+                if (ContextMenuKeys.isTrigger(event)) {
+                    if (tileMenuEnabled) {
+                        onTileLongPress(position, getCurrentFocus());
+                    } else {
+                        AppAdapter.Entry entry = adapter.entryAt(position);
+                        if (entry != null && entry.kind != AppAdapter.Entry.HOME_SETTINGS
+                                && entry.kind != AppAdapter.Entry.EMPTY) {
+                            onTileLongPressed(entry);
+                        }
+                    }
                 }
                 return true;
             }
@@ -1814,7 +1826,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
-        if (keyCode == KeyEvent.KEYCODE_MENU) {
+        if (!reordering && keyCode == KeyEvent.KEYCODE_MENU && ContextMenuKeys.isTrigger(event)) {
             menus.showQuickMenu();
             return true;
         }

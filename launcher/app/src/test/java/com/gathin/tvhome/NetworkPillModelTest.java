@@ -17,6 +17,18 @@ import static org.junit.Assert.assertTrue;
 
 /** State computation, diffing, and single-flight caching for the Home network pill. */
 public class NetworkPillModelTest {
+    @Test public void recoversAfterFailedQuery() {
+        AtomicInteger calls = new AtomicInteger();
+        AtomicInteger renders = new AtomicInteger();
+        NetworkPillModel.Refresher refresher = new NetworkPillModel.Refresher(
+                Runnable::run, Runnable::run, () -> {
+                    if (calls.incrementAndGet() == 1) throw new SecurityException();
+                    return new NetworkPillModel.Snapshot(true, false, true, false, "Net", 3, false);
+                }, snapshot -> renders.incrementAndGet());
+        refresher.requestRefresh();
+        refresher.requestRefresh();
+        assertEquals(1, renders.get());
+    }
 
     private static final int ICON_WIFI = 1;
     private static final int ICON_ETHERNET = 2;

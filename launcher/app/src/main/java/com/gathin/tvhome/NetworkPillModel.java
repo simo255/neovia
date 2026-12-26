@@ -233,6 +233,15 @@ final class NetworkPillModel {
             }
         }
 
+        private Snapshot querySafely() {
+            try {
+                return query.get();
+            } catch (RuntimeException unavailable) {
+                // Keep the last rendered state and let the loop process pending refreshes.
+                return null;
+            }
+        }
+
         private void runLoop() {
             while (true) {
                 final long runGen;
@@ -245,7 +254,7 @@ final class NetworkPillModel {
                     runGen = generation;
                     pending = false;
                 }
-                Snapshot snapshot = query.get();
+                Snapshot snapshot = querySafely();
                 boolean shouldPost;
                 synchronized (lock) {
                     if (closed) {

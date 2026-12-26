@@ -275,6 +275,17 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private boolean started;
     /** Rebuild the tiles on the way back to Home only when apps changed meanwhile (TileRefresh). */
     private final TileRefresh tileRefresh = new TileRefresh();
+    /** Dedicated single-thread worker for PackageManager queries, card discovery, artwork decodes, and DiffUtil. */
+    private static final ExecutorService TILE_LOADER = Executors.newSingleThreadExecutor();
+    /** Generation tracker discarding superseded or trim-invalidated background tile reloads. */
+    private final TileLoads tileLoads = new TileLoads();
+    /** Versioned decoded-tile cache keyed by component, lastUpdateTime, overrides, and card signature. */
+    private final TileCache<AppAdapter.Entry> tileCache = new TileCache<>();
+    /** Handler token identifying queued UI callbacks posted by {@link #TILE_LOADER}. */
+    private final Object tileApplyToken = new Object();
+    /** Optional UI callback waiting for the next completed card decision reload (e.g. module cards popup). */
+    private Runnable pendingCardUiCallback;
+    private boolean destroyed;
     /** PackageManager's change counter at the last rebuild, to catch a package broadcast that never arrived. */
     private int packageSequence;
     /** The Inputs or Module cards dropdown while one is open, so onPause can close it. */
@@ -1101,10 +1112,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      */
     private void reloadApps(boolean animate, boolean rebuild, boolean entrance) {
         cancelPendingFocusScroll();
-        RecyclerView.ViewHolder footer = grid.findViewHolderForAdapterPosition(adapter.appCount());
-        final boolean restoreLibrary = adapter.isLibraryAt(adapter.appCount()) && footer != null
-                && footer.itemView.findViewById(R.id.btnLibrary) != null
-                && footer.itemView.findViewById(R.id.btnLibrary).hasFocus();
         // Capture the app before rebinding can move focus and overwrite its key.
         final String returnKey = lastFocusedKey;
         final int returnSlot = lastFocused;
@@ -1117,13 +1124,48 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             heroArt.animate().cancel();
             heroArt.setAlpha(0f);
         }
-        if (rebuild) reloadTiles();
+        if (rebuild) {
+            reloadTilesAsync(animate, entrance, restoreFocus, true, null);
+            return;
+        }
+        RecyclerView.ViewHolder footer = grid.findViewHolderForAdapterPosition(adapter.appCount());
+        final boolean restoreLibrary = adapter.isLibraryAt(adapter.appCount()) && footer != null
+                && footer.itemView.findViewById(R.id.btnLibrary) != null
+                && footer.itemView.findViewById(R.id.btnLibrary).hasFocus();
         if (animate && entrance && animations && !reducedMotion) {
             grid.scheduleLayoutAnimation();
             // A rebuild redraws the grid anyway; without one the entrance needs a draw to start.
-            if (!rebuild) grid.invalidate();
+            grid.invalidate();
         }
+        finishTileFocus(restoreFocus, restoreLibrary, returnKey, returnSlot);
+    }
 
+    /** Re-projects the in-memory catalog synchronously (no PackageManager IPC) and restores focus. */
+    private void projectApps(boolean animate) {
+        cancelPendingFocusScroll();
+        RecyclerView.ViewHolder footer = grid.findViewHolderForAdapterPosition(adapter.appCount());
+        final boolean restoreLibrary = adapter.isLibraryAt(adapter.appCount()) && footer != null
+                && footer.itemView.findViewById(R.id.btnLibrary) != null
+                && footer.itemView.findViewById(R.id.btnLibrary).hasFocus();
+        final String returnKey = lastFocusedKey;
+        final int returnSlot = lastFocused;
+        final boolean restoreFocus = appLibrary == null && (animate || grid.hasFocus());
+        if (restoreFocus) {
+            hideGlass();
+            heroShown = false;
+            hero.setAlpha(0f);
+            ambient.setAlpha(0f);
+            heroArt.animate().cancel();
+            heroArt.setAlpha(0f);
+        }
+        projectTiles();
+        if (animate && animations && !reducedMotion) {
+            grid.scheduleLayoutAnimation();
+        }
+        finishTileFocus(restoreFocus, restoreLibrary, returnKey, returnSlot);
+    }
+
+    private void finishTileFocus(boolean restoreFocus, boolean restoreLibrary, String returnKey, int returnSlot) {
         if (restoreFocus) {
             // Keep a focused footer at the end even when the app count changes.
             if (restoreLibrary) grid.post(this::focusLibrary);
@@ -1147,37 +1189,90 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         return changed != null && !changed.getPackageNames().isEmpty();
     }
 
-    private int currentPackageSequence(int since) {
-        ChangedPackages changed = getPackageManager().getChangedPackages(since);
+    private int currentPackageSequence(PackageManager pm, int since) {
+        ChangedPackages changed = pm.getChangedPackages(since);
         return changed != null ? changed.getSequenceNumber() : since;
     }
 
     /**
-     * Rebuilds the tiles; the module cards the owner chose to show stand in for their app's tile.
-     * Every step into the card code runs under CardFeature: if it fails, the tiles are the ordinary
-     * ones and cards stay off for this process.
+     * Re-projects the cached in-memory catalog synchronously without PackageManager IPC or drawable decodes.
+     * Used by reorder mode transitions and dock/hide edits where installed packages did not change.
      */
-    private void reloadTiles() {
-        if (reordering) endReorder();   // an app installed or removed while reordering: keep the order so far
-        // Read these before reload(): rebinding can move focus to the first tile and overwrite them.
+    private void projectTiles() {
         final String returnKey = lastFocusedKey;
         final int returnSlot = lastFocused;
-        final List<Cards.Card> none = Collections.emptyList();
-        // An updated app may bring new artwork; the backdrop is cheap to make again.
-        heroArtCache.clear();
-        heroArtKey = null;
-        // One LEANBACK query for both the tiles and the card checks.
-        final List<ResolveInfo> leanback = getPackageManager().queryIntentActivities(
-                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER), 0);
-        Set<String> hidden = new HashSet<>(hiddenApps);
-        hidden.addAll(preferences.hidden());
-        cards = moduleCards ? CardFeature.run(() -> Cards.discover(this, hidden,
-                () -> Cards.load(Cards.storeFile(this)), leanback), none) : none;
-        adapter.reload(cards.isEmpty() ? none : CardFeature.run(() -> Cards.shown(cards), none), leanback);
+        adapter.projectNow();
         grid.invalidateItemDecorations();
         lastFocusedKey = returnKey;
         lastFocused = returnSlot;
-        packageSequence = currentPackageSequence(packageSequence);
+    }
+
+    /**
+     * Queries PackageManager, discovers module cards, decodes uncached/updated tile artwork, and computes
+     * {@link androidx.recyclerview.widget.DiffUtil.DiffResult} on {@link #TILE_LOADER}, then applies the
+     * snapshot on the main thread if this generation is still the latest.
+     */
+    private void reloadTilesAsync(boolean animate, boolean entrance, boolean requestFocus,
+                                  boolean manageFocus, Runnable onDone) {
+        if (reordering) endReorder();   // an app installed or removed while reordering: keep the order so far
+        final int generation = tileLoads.start(animate, entrance, requestFocus);
+        if (onDone != null) pendingCardUiCallback = onDone;
+        final int cacheEpoch = tileCache.epoch();
+        final AppAdapter.LoadInputs inputs = adapter.captureLoadInputs();
+        final Set<String> hidden = new HashSet<>(hiddenApps);
+        hidden.addAll(inputs.userHidden);
+        final boolean discoverCards = moduleCards;
+        final int prevSequence = packageSequence;
+        final Context appCtx = getApplicationContext();
+
+        TILE_LOADER.execute(() -> {
+            final List<Cards.Card> none = Collections.emptyList();
+            // One LEANBACK query for both the tiles and the card checks.
+            final List<ResolveInfo> leanback = appCtx.getPackageManager().queryIntentActivities(
+                    new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER), 0);
+            final List<Cards.Card> discovered = discoverCards ? CardFeature.run(() -> Cards.discover(appCtx, hidden,
+                    () -> Cards.load(Cards.storeFile(appCtx)), leanback), none) : none;
+            final List<Cards.Card> shown = discovered.isEmpty() ? none : CardFeature.run(() -> Cards.shown(discovered), none);
+            final AppAdapter.Snapshot snapshot = adapter.buildSnapshot(shown, leanback, inputs, tileCache, cacheEpoch);
+            final int nextSequence = currentPackageSequence(appCtx.getPackageManager(), prevSequence);
+
+            handler.postAtTime(() -> {
+                if (destroyed || isFinishing() || !tileLoads.isLatest(generation)) return;
+                boolean runAnimate = tileLoads.takeAnimate();
+                boolean runEntrance = tileLoads.takeEntrance();
+                boolean runFocus = tileLoads.takeFocus();
+                Runnable cardCallback = pendingCardUiCallback;
+                pendingCardUiCallback = null;
+
+                RecyclerView.ViewHolder footer = grid.findViewHolderForAdapterPosition(adapter.appCount());
+                boolean restoreLibrary = adapter.isLibraryAt(adapter.appCount()) && footer != null
+                        && footer.itemView.findViewById(R.id.btnLibrary) != null
+                        && footer.itemView.findViewById(R.id.btnLibrary).hasFocus();
+                // Read before applySnapshot(): rebinding can move focus to the first tile and overwrite them.
+                String returnKey = lastFocusedKey;
+                int returnSlot = lastFocused;
+
+                // An updated app may bring new artwork; the backdrop is cheap to make again.
+                heroArtCache.clear();
+                heroArtKey = null;
+                cards = discovered;
+                adapter.applySnapshot(snapshot);
+                grid.invalidateItemDecorations();
+                lastFocusedKey = returnKey;
+                lastFocused = returnSlot;
+                packageSequence = nextSequence;
+                if (sceneLibre != null) sceneLibre.refreshApps();
+
+                if (manageFocus || runFocus || runAnimate) {
+                    if (runAnimate && runEntrance && animations && !reducedMotion) {
+                        grid.scheduleLayoutAnimation();
+                    }
+                    boolean shouldRestoreFocus = appLibrary == null && (runFocus || runAnimate || grid.hasFocus());
+                    finishTileFocus(shouldRestoreFocus, restoreLibrary, returnKey, returnSlot);
+                }
+                if (cardCallback != null) cardCallback.run();
+            }, tileApplyToken, SystemClock.uptimeMillis());
+        });
     }
 
     private void refreshApps(String preferredKey) {
@@ -1185,7 +1280,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         Order saved = Order.load(Order.file(this));
         adapter.setSavedOrder(Order.ranks(saved, dockApps), Order.docked(saved, dockApps));
         lastFocusedKey = preferredKey;
-        reloadApps(true);
+        if (!adapter.hasCatalog()) {
+            reloadApps(true);
+            return;
+        }
+        projectApps(true);
         if (sceneLibre != null) sceneLibre.refreshApps();
     }
 
@@ -1277,6 +1376,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (!MemoryTrimPolicy.shouldRelease(level, started)) return;
         if (idleTilePool != null) idleTilePool.pause();
         if (recommendations != null) recommendations.trimMemory();
+        tileLoads.invalidate();
+        tileCache.clear();
+        pendingCardUiCallback = null;
+        handler.removeCallbacksAndMessages(tileApplyToken);
         adapter.clear();
         // Detach the adapter too: with Home stopped no layout pass runs, so the tile views (and the bitmaps
         // they hold) would stay attached until Home comes back. setAdapter(null) recycles them now.
@@ -1300,6 +1403,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     @Override
     protected void onDestroy() {
+        destroyed = true;
+        tileLoads.invalidate();
+        tileCache.clear();
+        pendingCardUiCallback = null;
+        handler.removeCallbacksAndMessages(tileApplyToken);
         super.onDestroy();
         networkPill.close();
         networkExecutor.shutdownNow();
@@ -1435,7 +1543,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         dockedAtStart = adapter.dockFilled();
         for (int i = 0; i < Math.min(dockedAtStart, adapter.movableCount()); i++) dockInSession.add(adapter.keyAt(i));
         adapter.setReordering(true);
-        if (adapter.hasEmptySlots()) reloadTiles();   // every position must hold a tile that can move
+        if (adapter.hasEmptySlots()) projectTiles();   // every position must hold a tile that can move
         reordering = true;
         if (appsFirstHome) {
             adapter.collapseDock(false);
@@ -1623,7 +1731,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 Toast.makeText(this, R.string.reorder_not_saved, Toast.LENGTH_SHORT).show();
             }
         }
-        if (fillDockLeavesSlots) reloadTiles();   // the empty dock slots left out while reordering come back
+        if (fillDockLeavesSlots) projectTiles();   // the empty dock slots left out while reordering come back
     }
 
     /**
@@ -3746,8 +3854,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             decided[0] = true;
             cardPrompt = null;
             dialog.dismiss();
-            decideCard(card, v.getId() == R.id.btnShow);   // guards its own card calls; the tile reload stays outside
-            restoreFocus();   // the tiles changed under the prompt; this also chains the next prompt
+            tilesReady = false;
+            // Guards its own card calls; the async tile reload restores focus and chains the next prompt.
+            decideCard(card, v.getId() == R.id.btnShow, true, null);
         };
         keep.setOnClickListener(choose);
         show.setOnClickListener(choose);
@@ -3769,14 +3878,14 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         keep.requestFocus();
     }
 
-    /** Writes the owner's decision and rebuilds the tiles; focus is left where it is. */
-    private void decideCard(Cards.Card card, boolean show) {
+    /** Writes the owner's decision and rebuilds the tiles asynchronously. */
+    private void decideCard(Cards.Card card, boolean show, boolean restoreFocusAfter, Runnable onDone) {
         boolean saved = CardFeature.run(() -> Cards.decide(Cards.storeFile(this), card, show), false);
         if (!saved) {
             Toast.makeText(this, R.string.card_not_saved, Toast.LENGTH_SHORT).show();
             promptsPaused = true;
         }
-        reloadTiles();
+        reloadTilesAsync(false, false, restoreFocusAfter, restoreFocusAfter, onDone);
     }
 
     /** Dropdown under the Settings pill (hold OK): every discovered card, its package and key; OK toggles Shown and Hidden. */
@@ -3812,9 +3921,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 // The list stays open; the decision is for the card as it is now, not as it was listed.
                 Cards.Card now = cardFor(pkg);
                 if (now == null) return null;
-                decideCard(now, now.state != Cards.State.SHOWN);
                 // Every row, not only this one: a toggle can move another card across the limit of 8.
-                updateCardStates(rows);
+                decideCard(now, now.state != Cards.State.SHOWN, false, () -> updateCardStates(rows));
                 return null;
             }, null));
             rows.addView(row);

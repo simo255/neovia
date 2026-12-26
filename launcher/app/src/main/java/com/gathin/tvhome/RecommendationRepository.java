@@ -67,8 +67,8 @@ final class RecommendationRepository {
     private final ContentResolver resolver;
     private final Feed[] feeds = new Feed[CatalogSource.COUNT];
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final ExecutorService publicWorker = Executors.newSingleThreadExecutor();
+    private final ExecutorService feedCoordinator = Executors.newFixedThreadPool(CatalogFetcher.COORDINATOR_POOL_SIZE);
+    private final ExecutorService catalogFetches = Executors.newFixedThreadPool(CatalogFetcher.FETCH_POOL_SIZE);
     private final ThreadPoolExecutor images = (ThreadPoolExecutor) Executors.newFixedThreadPool(4);
     private final ThreadPoolExecutor downloads = (ThreadPoolExecutor) Executors.newFixedThreadPool(4);
     private volatile int posterGeneration;
@@ -323,29 +323,44 @@ final class RecommendationRepository {
         List<CatalogItem> previousMovies = new ArrayList<>(feed.movies);
         List<CatalogItem> previousShows = new ArrayList<>(feed.shows);
         List<String> addonsSnapshot = new ArrayList<>(nuvioAddonBases);
-        (CatalogSource.publicFeed(source) ? publicWorker : worker).execute(() -> {
+        String accountSnapshot = account(source);
+        feedCoordinator.execute(() -> {
             try {
-                List<CatalogItem> movies;
-                List<CatalogItem> shows;
+                CatalogFetcher.CancelCheck cancelCheck = () -> closed || Thread.currentThread().isInterrupted();
+                CatalogFetcher.Clock clock = android.os.SystemClock::elapsedRealtime;
+                List<CatalogItem>[] fetched;
                 if (source == NUVIO_CATALOGS) {
-                    List<CatalogItem>[] merged = fetchNuvioAddons(addonsSnapshot);
-                    movies = merged[0];
-                    shows = merged[1];
+                    fetched = CatalogFetcher.fetchNuvioAddons(
+                            addonsSnapshot, catalogFetches, NuvioApi::addonJson, cancelCheck, clock, CatalogFetcher.DEADLINE_MS);
                 } else if (source == RECENT) {
-                    movies = recent("movie", previousMovies);
-                    shows = recent("series", previousShows);
+                    java.time.LocalDate today = java.time.LocalDate.now();
+                    CatalogFetcher.CatalogClient cinemeta = (type, path) -> catalog(POPULAR_BASE, type, path);
+                    if (enhanced) {
+                        List<String> moviePaths = CinemetaDiscovery.paths("movie", today.getYear(), today.getDayOfYear());
+                        List<String> seriesPaths = CinemetaDiscovery.paths("series", today.getYear(), today.getDayOfYear());
+                        fetched = CatalogFetcher.fetchEnhancedRecent(
+                                moviePaths, previousMovies, seriesPaths, previousShows,
+                                catalogFetches, cinemeta, cancelCheck, clock, CatalogFetcher.DEADLINE_MS);
+                    } else {
+                        fetched = CatalogFetcher.fetchBasicRecent(
+                                today, catalogFetches, cinemeta, tmdb, cancelCheck, clock);
+                    }
                 } else {
-                    movies = CatalogItem.parse(catalog(POPULAR_BASE, "movie", "top"), "movie", false, Collections.emptySet());
-                    shows = CatalogItem.parse(catalog(POPULAR_BASE, "series", "top"), "series", false, Collections.emptySet());
+                    CatalogFetcher.CatalogClient cinemeta = (type, path) -> catalog(POPULAR_BASE, type, path);
+                    fetched = CatalogFetcher.fetchTrending(catalogFetches, cinemeta, cancelCheck);
                 }
+                List<CatalogItem> movies = fetched[0];
+                List<CatalogItem> shows = fetched[1];
+                if (closed || Thread.currentThread().isInterrupted()) throw new InterruptedException();
                 long at = System.currentTimeMillis();
                 JSONObject cache = new JSONObject()
-                        .put("account", account(source))
+                        .put("account", accountSnapshot)
                         .put("source", source)
                         .put("synced_at", at)
                         .put("movies", CatalogItem.json(movies))
                         .put("shows", CatalogItem.json(shows));
                 writeAtomic(feed.cache, cache.toString().getBytes(StandardCharsets.UTF_8));
+                if (closed || Thread.currentThread().isInterrupted()) return;
                 main.post(() -> {
                     if (closed) return;
                     rankedTaste = null;
@@ -358,6 +373,7 @@ final class RecommendationRepository {
                     publish(source);
                 });
             } catch (Exception failure) {
+                if (closed) return;
                 final int status = failure instanceof StatusException ? ((StatusException) failure).status : -1;
                 main.post(() -> {
                     if (!closed) {
@@ -371,80 +387,10 @@ final class RecommendationRepository {
         });
     }
 
-    @SuppressWarnings("unchecked")
-    private List<CatalogItem>[] fetchNuvioAddons(List<String> bases) throws Exception {
-        List<CatalogItem> movies = new ArrayList<>();
-        List<CatalogItem> shows = new ArrayList<>();
-        long deadline = android.os.SystemClock.elapsedRealtime() + 60_000L;
-        int succeeded = 0;
-        Exception lastError = null;
-        for (String base : bases) {
-            if (closed || Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            if (android.os.SystemClock.elapsedRealtime() >= deadline) break;
-            try {
-                JSONObject manifest = new JSONObject(NuvioApi.addonJson(base + "manifest.json", 512_000));
-                String addonName = manifest.optString("name", "").trim();
-                for (String type : new String[]{"movie", "series"}) {
-                    for (String catalogId : NuvioAddons.catalogs(manifest, type)) {
-                        if (closed || Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                        if (android.os.SystemClock.elapsedRealtime() >= deadline) break;
-                        try {
-                            JSONObject response = new JSONObject(NuvioApi.addonJson(
-                                    base + "catalog/" + type + "/" + catalogId + ".json", 2_000_000));
-                            List<CatalogItem> parsed = CatalogItem.parse(CatalogItem.metas(response), type, false, Collections.emptySet());
-                            if (!addonName.isEmpty()) {
-                                List<CatalogItem> labeled = new ArrayList<>(parsed.size());
-                                for (CatalogItem item : parsed) {
-                                    if (item.provider.isEmpty()) {
-                                        labeled.add(new CatalogItem(item.json().put("provider", addonName)));
-                                    } else {
-                                        labeled.add(item);
-                                    }
-                                }
-                                parsed = labeled;
-                            }
-                            if ("movie".equals(type)) movies = NuvioAddons.merge(movies, parsed, NuvioAddons.MAX_ITEMS_PER_TYPE);
-                            else shows = NuvioAddons.merge(shows, parsed, NuvioAddons.MAX_ITEMS_PER_TYPE);
-                            succeeded++;
-                        } catch (Exception e) { lastError = e; }
-                    }
-                }
-            } catch (Exception e) { lastError = e; }
-        }
-        if (succeeded == 0 && lastError != null) throw lastError;
-        return new List[]{movies, shows};
-    }
-
     private JSONArray catalog(String origin, String type, String name) throws Exception {
         JSONObject response = new JSONObject(new String(download(origin + "catalog/" + type + "/" + name + ".json",
                 2_000_000, POPULAR_BASE.equals(origin) ? 1 : 0), StandardCharsets.UTF_8));
         return CatalogItem.metas(response);
-    }
-
-    private List<CatalogItem> recent(String type, List<CatalogItem> previous) throws Exception {
-        if (enhanced) {
-            List<List<CatalogItem>> pages = new ArrayList<>();
-            long deadline = android.os.SystemClock.elapsedRealtime() + 60_000;
-            Exception failure = null;
-            java.time.LocalDate today = java.time.LocalDate.now();
-            for (String path : CinemetaDiscovery.paths(type, today.getYear(), today.getDayOfYear())) {
-                if (closed || Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                if (android.os.SystemClock.elapsedRealtime() >= deadline) break;
-                try {
-                    pages.add(CatalogItem.parse(catalog(POPULAR_BASE, type, path), type, false, Collections.emptySet()));
-                } catch (Exception e) { failure = e; }
-            }
-            if (pages.isEmpty()) throw failure == null ? new Exception() : failure;
-            return CinemetaDiscovery.retain(CinemetaDiscovery.merge(pages), previous);
-        }
-        List<CatalogItem> items = new ArrayList<>();
-        int currentYear = java.time.LocalDate.now().getYear();
-        for (int year : new int[]{currentYear, currentYear - 1, currentYear - 2}) {
-            JSONArray metas = catalog(POPULAR_BASE, type, "year/genre=" + year);
-            items.addAll(CatalogItem.parse(metas, type, false, Collections.emptySet()));
-        }
-        items.addAll(tmdb.items(type, java.time.LocalDate.now()));
-        return CatalogDiscovery.recent(items, java.time.LocalDate.now());
     }
 
     private static void addIds(Set<String> ids, JSONArray values) {
@@ -479,6 +425,7 @@ final class RecommendationRepository {
 
     private static byte[] download(String address, int maxBytes, int redirectPolicy) throws Exception {
         for (int redirects = 0; redirects <= 2; redirects++) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             URI uri = URI.create(address);
             if (!"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null) throw new Exception();
             if (redirectPolicy == 1 && !CatalogEndpoint.publicCinemeta(uri)) throw new Exception();
@@ -502,6 +449,7 @@ final class RecommendationRepository {
                     byte[] buf = new byte[8192];
                     int count;
                     while ((count = input.read(buf)) != -1) {
+                        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                         if (out.size() + count > maxBytes) throw new Exception();
                         out.write(buf, 0, count);
                     }
@@ -679,8 +627,8 @@ final class RecommendationRepository {
         closed = true;
         listener = null;
         feedbackSync.close();
-        worker.shutdownNow();
-        publicWorker.shutdownNow();
+        feedCoordinator.shutdownNow();
+        catalogFetches.shutdownNow();
         images.shutdownNow();
         downloads.shutdownNow();
         bitmaps.evictAll();

@@ -24,7 +24,7 @@
             android:letterSpacing="0.14"
             android:singleLine="true"
             android:textAllCaps="true"
-            android:textColor="#B3FFFFFF"
+            android:textColor="#E6FFFFFF"
             android:textSize="15sp" />
 
         <LinearLayout
@@ -61,7 +61,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:textColor="#B3FFFFFF"
+                    android:textColor="#E6FFFFFF"
                     android:textSize="18sp" />
             </LinearLayout>
         </LinearLayout>
@@ -128,7 +128,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="20dp"
-            android:textColor="#80FFFFFF"
+            android:textColor="#D9FFFFFF"
             android:textSize="14sp" />
     </LinearLayout>
 </FrameLayout>

@@ -47,6 +47,8 @@ public class FullscreenActivity extends Activity {
         FrameLayout picture = new FrameLayout(this);
         image = new ImageView(this);
         image.setScaleType(ImageView.ScaleType.FIT_XY);
+        String camTitle = getIntent().getStringExtra(EXTRA_TITLE);
+        image.setContentDescription((camTitle != null && !camTitle.isEmpty() ? camTitle : camera) + " camera view");
         video = new TextureView(this);
         video.setAlpha(0f);
         picture.addView(image, new FrameLayout.LayoutParams(-1, -1));

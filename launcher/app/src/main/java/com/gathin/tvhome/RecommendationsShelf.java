@@ -581,6 +581,11 @@ final class RecommendationsShelf {
     private void updateVisibility() {
         host.setVisibility(visible() ? View.VISIBLE : separatePage ? View.INVISIBLE : View.GONE);
     }
+    RecommendationRepository repository() { return repository; }
+    NuvioResume nuvio() { return nuvio; }
+    RatingService ratings() { return ratings; }
+    TvCatalog tv() { return tv; }
+    void openFeedback(CatalogItem item) { feedbackMenu(item); }
     void resume() { if (enabled) refresh(AccountRefresh.Trigger.FOREGROUND, false); }
     void trimMemory() { repository.trimMemory(); }
     void tick() { if (enabled) refresh(AccountRefresh.Trigger.TICK, false); }

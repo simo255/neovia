@@ -134,6 +134,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private LauncherPreferences preferences;
     private LauncherMenus menus;
     private RecommendationsShelf recommendations;
+    private SceneLibreView sceneLibre;
     private HomeWeather homeWeather;
     private TextView btnWallpaper;
     private View refinedBottomMask;
@@ -364,6 +365,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             sky.update();
             wallpaperPlayer.update();
             if (recommendations != null) recommendations.tick();
+            if (sceneLibre != null) sceneLibre.updateClock();
             handler.postDelayed(this, MINUTE_MS);
         }
     };
@@ -586,7 +588,25 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             if (appsFirstHome) showHomePage(AppsFirstNavigation.Page.RECOMMENDATIONS);
             recommendations.menu();
         });
-        if (cfg.homeWeather) homeWeather = new HomeWeather(this, weatherView);
+        // Single unified Scène Libre 2B theme (no extra legacy home clutter).
+        sceneLibre = new SceneLibreView(this,
+                recommendations.repository(),
+                recommendations.nuvio(),
+                recommendations.ratings(),
+                recommendations.tv(),
+                adapter,
+                () -> menus.showQuickMenu(),
+                recommendations::openFeedback,
+                animations,
+                reducedMotion);
+        grid.setVisibility(View.GONE);
+        grid.setFocusable(false);
+        findViewById(R.id.recommendationShelf).setVisibility(View.GONE);
+        if (refinedBottomMask != null) refinedBottomMask.setVisibility(View.GONE);
+        if (pageButton != null) pageButton.setVisibility(View.GONE);
+        root.addView(sceneLibre, new FrameLayout.LayoutParams(-1, -1));
+        if (wallpaperPlayer != null) wallpaperPlayer.setVisible(false);
+        if (cfg.homeWeather) homeWeather = new HomeWeather(this, sceneLibre.weatherTarget());
         dockApps = preferences.dock();
         fillDockLeavesSlots = !cfg.fillDock;
         Order savedOrder = Order.load(Order.file(this));
@@ -896,6 +916,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (openLauncherSettingsIfAsked(intent)) return;
         if (openInputsIfAsked(intent)) return;
         if (intent == null || !intent.hasCategory(Intent.CATEGORY_HOME)) return;
+        if (sceneLibre != null) {
+            sceneLibre.goHome();
+            return;
+        }
         // Nuvio may return via a HOME intent instead of revealing the existing task.
         // The first return from a title belongs to its recommendation page and anchor.
         if (recommendations.returningFromItem()) return;
@@ -980,8 +1004,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         }
         if (showStats) startStats();
         sky.update();
-        wallpaperPlayer.start();
+        if (sceneLibre == null) wallpaperPlayer.start();
         recommendations.resume();
+        if (sceneLibre != null) sceneLibre.onResume();
         if (homeWeather != null) homeWeather.resume();
         handler.postDelayed(minuteTick, MINUTE_MS);
         if (festive && diya != null) {
@@ -1124,6 +1149,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         adapter.setSavedOrder(Order.ranks(saved, dockApps), Order.docked(saved, dockApps));
         lastFocusedKey = preferredKey;
         reloadApps(true);
+        if (sceneLibre != null) sceneLibre.refreshApps();
     }
 
     /**
@@ -1165,6 +1191,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         cancelPageFocus();
         if (idleTilePool != null) idleTilePool.pause();
         if (recommendations != null) recommendations.pause();
+        if (sceneLibre != null) sceneLibre.onPause();
         super.onPause();
         root.removeCallbacks(showIdleClock);
         endReorder();   // Home or another app while reordering keeps the order so far
@@ -1234,6 +1261,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     protected void onDestroy() {
         super.onDestroy();
         if (recommendations != null) recommendations.close();
+        if (sceneLibre != null) sceneLibre.onClose();
         if (homeWeather != null) homeWeather.close();
         unregisterReceiver(packageReceiver);
         wallpaperPlayer.close();
@@ -1620,6 +1648,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     @Override
     public void onBackPressed() {
+        if (sceneLibre != null) {
+            sceneLibre.handleBack();
+            return;
+        }
         if (appsFirstHome && homePage != AppsFirstNavigation.Page.HOME) {
             showHomePage(AppsFirstNavigation.back(homePage));
             return;

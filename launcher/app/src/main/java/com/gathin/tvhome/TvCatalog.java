@@ -141,9 +141,8 @@ final class TvCatalog {
         Intent intent = Intent.parseUri(program.intent, Intent.URI_INTENT_SCHEME);
         if (intent.getComponent() != null && !program.owner.equals(intent.getComponent().getPackageName())) throw new Exception();
         intent.setSelector(null); intent.setPackage(program.owner); intent.setClipData(null);
-        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         if (intent.getAction() == null) intent.setAction(Intent.ACTION_VIEW);
-        if (intent.getCategories() != null) for (String category : new HashSet<>(intent.getCategories())) intent.removeCategory(category);
         return intent;
     }
     void close() {

@@ -1,0 +1,18 @@
+<resources>
+    <string name="scene_home">Home</string>
+    <string name="scene_channels">Live TV</string>
+    <string name="scene_catalogs">Catalogs</string>
+    <string name="scene_all_apps">All apps</string>
+    <string name="scene_featured">Featured pick</string>
+    <string name="scene_play">Play</string>
+    <string name="scene_options">Options</string>
+    <string name="scene_resume_badge">Resume · %1$d%%</string>
+    <string name="scene_count_items">%1$d titles</string>
+    <string name="scene_nav_hint">◀ ▶ Navigate  ·  ▲ ▼ Switch zone  ·  OK Open  ·  Back Home</string>
+    <string name="scene_channels_empty">No channels published yet by Nuvio+IPTV. Enable Home screen rows in Nuvio+IPTV settings, then refresh.</string>
+    <string name="scene_open_nuvio">Open Nuvio+IPTV</string>
+    <string name="scene_grant_tv_permission">Allow TV listings</string>
+    <string name="scene_channels_recent">Recently watched channels</string>
+    <string name="scene_channels_source">Synced from Nuvio+IPTV</string>
+    <string name="scene_apps_title">My apps</string>
+</resources>

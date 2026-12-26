@@ -1,0 +1,18 @@
+<resources>
+    <string name="scene_home">Accueil</string>
+    <string name="scene_channels">Chaînes TV</string>
+    <string name="scene_catalogs">Catalogues</string>
+    <string name="scene_all_apps">Toutes les applis</string>
+    <string name="scene_featured">Sélection du moment</string>
+    <string name="scene_play">Lancer</string>
+    <string name="scene_options">Options</string>
+    <string name="scene_resume_badge">Reprendre · %1$d %%</string>
+    <string name="scene_count_items">%1$d titres</string>
+    <string name="scene_nav_hint">◀ ▶ Naviguer  ·  ▲ ▼ Changer de zone  ·  OK Ouvrir  ·  Retour Accueil</string>
+    <string name="scene_channels_empty">Aucune chaîne publiée par Nuvio+IPTV pour le moment. Activez les rangées d’accueil dans les réglages de Nuvio+IPTV, puis actualisez.</string>
+    <string name="scene_open_nuvio">Ouvrir Nuvio+IPTV</string>
+    <string name="scene_grant_tv_permission">Autoriser les chaînes TV</string>
+    <string name="scene_channels_recent">Chaînes vues récemment</string>
+    <string name="scene_channels_source">Synchronisé depuis Nuvio+IPTV</string>
+    <string name="scene_apps_title">Mes applications</string>
+</resources>

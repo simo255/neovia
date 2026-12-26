@@ -369,6 +369,12 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     int getDockCount() { return dockRow ? Math.min(dockSize, docked) : 0; }
     boolean isDockPosition(int position) { return position >= 0 && position < getDockCount(); }
     List<Entry> allApps() { return new ArrayList<>(catalog); }
+    List<Entry> displayedApps() {
+        List<Entry> result = new ArrayList<>(items.size());
+        for (Entry e : items) if (e.kind != Entry.EMPTY) result.add(e);
+        return result;
+    }
+    void launchEntry(Entry e) { launch(e); }
 
     /** A banner_* drawable bundled with the launcher, or null for none or a name that is not one. */
     private Drawable bundledBanner(String name) {

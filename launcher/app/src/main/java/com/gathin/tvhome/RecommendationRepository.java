@@ -53,7 +53,7 @@ final class RecommendationRepository {
 
     interface Listener { void changed(int source); }
 
-    private final File posterDir;
+    private final PosterDiskCache posterCache;
     private final RecommendationFeedback feedback;
     private final FeedbackSync feedbackSync;
     private final JSONArray completed, reviewed, positives;
@@ -73,7 +73,6 @@ final class RecommendationRepository {
     private final ThreadPoolExecutor downloads = (ThreadPoolExecutor) Executors.newFixedThreadPool(4);
     private volatile int posterGeneration;
     private volatile int posterWidth = 300, posterHeight = 450;
-    private long posterBytes = -1;
     private RecommendationTaste rankedTaste;
     private final LruCache<String, Bitmap> bitmaps = new LruCache<String, Bitmap>(
             PosterSampling.cacheBytes(Runtime.getRuntime().maxMemory())) {
@@ -90,8 +89,9 @@ final class RecommendationRepository {
 
     RecommendationRepository(Context context) {
         resolver = context.getApplicationContext().getContentResolver();
-        posterDir = new File(context.getCacheDir(), "posters");
+        File posterDir = new File(context.getCacheDir(), "posters");
         posterDir.mkdirs();
+        posterCache = new PosterDiskCache(posterDir);
         feeds[NUVIO_CATALOGS] = new Feed(new File(context.getFilesDir(), "nuvio-catalogs-cache.json"));
         feeds[LIBRARY] = new Feed(new File(context.getFilesDir(), "nuvio-library-cache.json"));
         feeds[TRENDING] = new Feed(new File(context.getFilesDir(), "trending-cache.json"));
@@ -557,12 +557,13 @@ final class RecommendationRepository {
         int generation = request.generation;
         try {
             if (closed || generation != posterGeneration) return;
-            File file = new File(posterDir, hash(address));
+            String key = hash(address);
+            File file = posterCache.fileFor(key);
             byte[] data = null;
             if (!network) {
                 if (file.isFile()) try (InputStream input = new java.io.FileInputStream(file)) {
                     data = PosterData.read(input);
-                } catch (Exception invalidCache) { discardPoster(file); }
+                } catch (Exception invalidCache) { posterCache.discardAsync(key); }
             } else {
                 if (address.startsWith("content://")) {
                     try (InputStream input = resolver.openInputStream(Uri.parse(address))) {
@@ -576,7 +577,7 @@ final class RecommendationRepository {
             Bitmap bitmap = data == null ? null : decodePoster(data, width, height);
             if (bitmap == null) {
                 if (!network) {
-                    discardPoster(file);
+                    if (data != null) posterCache.discardAsync(key);
                     downloads.execute(() -> loadPoster(request, view, true, width, height, fade, targetAlpha));
                 } else request.failed();
                 return;
@@ -585,9 +586,6 @@ final class RecommendationRepository {
                 if (bitmap.getConfig() != Bitmap.Config.HARDWARE) bitmap.recycle();
                 return;
             }
-            if (network) {
-                try { savePoster(file, data); } catch (Exception ignored) { }
-            } else file.setLastModified(System.currentTimeMillis());
             bitmaps.put(address, bitmap);
             main.post(() -> {
                 if (!closed && generation == posterGeneration && view.getTag() == request) {
@@ -601,6 +599,11 @@ final class RecommendationRepository {
                     }
                 }
             });
+            if (network) {
+                posterCache.saveAsync(key, data);
+            } else {
+                posterCache.touchAsync(key);
+            }
         } catch (Exception ignored) {
             request.failed();
         }
@@ -631,39 +634,6 @@ final class RecommendationRepository {
         } catch (RuntimeException invalidImage) { return null; }
     }
 
-    private void discardPoster(File file) {
-        synchronized (posterDir) {
-            long size = file.length();
-            if (file.delete() && posterBytes >= 0) posterBytes -= size;
-        }
-    }
-
-    private void savePoster(File file, byte[] data) throws Exception {
-        synchronized (posterDir) {
-            if (posterBytes < 0) {
-                posterBytes = 0;
-                File[] initial = posterDir.listFiles();
-                if (initial != null) for (File f : initial) posterBytes += f.length();
-            }
-            long previous = file.isFile() ? file.length() : 0;
-            writeAtomic(file, data);
-            posterBytes += data.length - previous;
-            if (posterBytes > 12_000_000) {
-                File[] files = posterDir.listFiles();
-                if (files != null) {
-                    java.util.Arrays.sort(files, java.util.Comparator.comparingLong(File::lastModified));
-                    long[] sizes = new long[files.length];
-                    long total = 0;
-                    for (int i = 0; i < files.length; i++) { sizes[i] = files[i].length(); total += sizes[i]; }
-                    int count = PosterSampling.evictions(sizes, total, 9_000_000);
-                    for (int i = 0; i < count; i++) files[i].delete();
-                    posterBytes = 0;
-                    for (File f : files) posterBytes += f.length();
-                }
-            }
-        }
-    }
-
     private static String hash(String text) throws Exception {
         byte[] bytes = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
         char[] hex = new char[bytes.length * 2];
@@ -683,6 +653,7 @@ final class RecommendationRepository {
         publicWorker.shutdownNow();
         images.shutdownNow();
         downloads.shutdownNow();
+        posterCache.close();
         bitmaps.evictAll();
     }
 }

@@ -182,9 +182,10 @@ final class NuvioResume {
                 Map<String, JSONObject> libMap = NuvioProgress.libraryMap(libraryRows);
                 List<CatalogItem> nextLibMovies = NuvioProgress.libraryItems(libraryRows, "movie");
                 List<CatalogItem> nextLibShows = NuvioProgress.libraryItems(libraryRows, "series");
+                NuvioProgress.SyncIndex syncIndex = NuvioProgress.index(progressRows, watchedRows, now);
 
                 // Immediate movie exclusions before metadata lookups.
-                JSONObject movieViewing = NuvioViewing.update(previousViewing, watchedRows,
+                JSONObject movieViewing = NuvioViewing.update(previousViewing, syncIndex,
                         java.util.Collections.emptyMap(), LocalDate.now());
                 boolean moviesChanged = !NuvioViewing.sameEvidence(previousViewing, movieViewing);
                 if (moviesChanged && persistViewing(expected, currentFp, movieViewing)) {
@@ -196,7 +197,7 @@ final class NuvioResume {
                 }
 
                 Map<String, JSONObject> meta = new LinkedHashMap<>();
-                for (NuvioProgress.Lookup lookup : NuvioProgress.lookups(progressRows, watchedRows, libMap, now)) {
+                for (NuvioProgress.Lookup lookup : NuvioProgress.lookups(syncIndex, libMap)) {
                     if (Thread.currentThread().isInterrupted()) return;
                     String key = lookup.key();
                     try {
@@ -221,9 +222,9 @@ final class NuvioResume {
                     }
                 }
 
-                List<NuvioProgress.Item> nextWatching = NuvioProgress.build(progressRows, watchedRows, libMap, meta, false, now);
-                List<NuvioProgress.Item> nextUpcoming = NuvioProgress.build(progressRows, watchedRows, libMap, meta, true, now);
-                JSONObject nextViewing = NuvioViewing.update(movieViewing, watchedRows, meta, LocalDate.now());
+                List<NuvioProgress.Item> nextWatching = NuvioProgress.build(syncIndex, libMap, meta, false, now);
+                List<NuvioProgress.Item> nextUpcoming = NuvioProgress.build(syncIndex, libMap, meta, true, now);
+                JSONObject nextViewing = NuvioViewing.updateSeries(movieViewing, syncIndex, meta, LocalDate.now());
                 boolean seriesChanged = !NuvioViewing.sameEvidence(movieViewing, nextViewing);
 
                 JSONObject resumeJson = new JSONObject()

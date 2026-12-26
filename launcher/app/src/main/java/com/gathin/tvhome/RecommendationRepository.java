@@ -47,8 +47,22 @@ final class RecommendationRepository {
         final CatalogRefresh refresh = new CatalogRefresh();
         long syncedAt, lastAttempt;
         boolean loading;
+        boolean hasTmdb;
         int error;
         Feed(File cache) { this.cache = cache; }
+        void setItems(List<CatalogItem> nextMovies, List<CatalogItem> nextShows) {
+            setItems(nextMovies, nextShows, computeHasTmdb(nextMovies, nextShows));
+        }
+        void setItems(List<CatalogItem> nextMovies, List<CatalogItem> nextShows, boolean tmdbPresent) {
+            movies = nextMovies;
+            shows = nextShows;
+            hasTmdb = tmdbPresent;
+        }
+        static boolean computeHasTmdb(List<CatalogItem> movies, List<CatalogItem> shows) {
+            for (CatalogItem item : movies) if ("TMDb".equals(item.provider)) return true;
+            for (CatalogItem item : shows) if ("TMDb".equals(item.provider)) return true;
+            return false;
+        }
     }
 
     interface Listener { void changed(int source); }
@@ -62,22 +76,24 @@ final class RecommendationRepository {
     private final Set<String> observedMovies = new HashSet<>();
     private Set<String> completedShows = Collections.emptySet();
     private final boolean enhanced;
+    private final boolean recentOnlyDefault;
     private final android.content.SharedPreferences preferences;
     private final TmdbCatalog tmdb;
     private final ContentResolver resolver;
     private final Feed[] feeds = new Feed[CatalogSource.COUNT];
-    private final Handler main = new Handler(Looper.getMainLooper());
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final ExecutorService publicWorker = Executors.newSingleThreadExecutor();
-    private final ThreadPoolExecutor images = (ThreadPoolExecutor) Executors.newFixedThreadPool(4);
-    private final ThreadPoolExecutor downloads = (ThreadPoolExecutor) Executors.newFixedThreadPool(4);
+    private final Handler main;
+    private final ExecutorService worker;
+    private final ExecutorService publicWorker;
+    private final ThreadPoolExecutor images;
+    private final ThreadPoolExecutor downloads;
     private volatile int posterGeneration;
     private volatile int posterWidth = 300, posterHeight = 450;
     private RecommendationTaste rankedTaste;
-    private final LruCache<String, Bitmap> bitmaps = new LruCache<String, Bitmap>(
-            PosterSampling.cacheBytes(Runtime.getRuntime().maxMemory())) {
-        @Override protected int sizeOf(String key, Bitmap bitmap) { return bitmap.getByteCount(); }
-    };
+    private java.util.Map<String, JSONObject> cachedViewing;
+    private int observationVersion;
+    int tasteRebuildCount;
+    int viewingMergeCount;
+    private final LruCache<String, Bitmap> bitmaps;
     private final Set<String> watchedMovies = new HashSet<>(), watchedShows = new HashSet<>();
     private List<String> nuvioAddonBases = Collections.emptyList();
     private String fingerprint = "";
@@ -85,13 +101,22 @@ final class RecommendationRepository {
     private Listener listener;
 
     void posterTarget(int widthPx, int heightPx) { posterWidth = widthPx; posterHeight = heightPx; }
-    void trimMemory() { bitmaps.evictAll(); }
+    void trimMemory() { if (bitmaps != null) bitmaps.evictAll(); }
 
     RecommendationRepository(Context context) {
         resolver = context.getApplicationContext().getContentResolver();
         File posterDir = new File(context.getCacheDir(), "posters");
         posterDir.mkdirs();
         posterCache = new PosterDiskCache(posterDir);
+        main = new Handler(Looper.getMainLooper());
+        worker = Executors.newSingleThreadExecutor();
+        publicWorker = Executors.newSingleThreadExecutor();
+        images = (ThreadPoolExecutor) Executors.newFixedThreadPool(4);
+        downloads = (ThreadPoolExecutor) Executors.newFixedThreadPool(4);
+        bitmaps = new LruCache<String, Bitmap>(
+                PosterSampling.cacheBytes(Runtime.getRuntime().maxMemory())) {
+            @Override protected int sizeOf(String key, Bitmap bitmap) { return bitmap.getByteCount(); }
+        };
         feeds[NUVIO_CATALOGS] = new Feed(new File(context.getFilesDir(), "nuvio-catalogs-cache.json"));
         feeds[LIBRARY] = new Feed(new File(context.getFilesDir(), "nuvio-library-cache.json"));
         feeds[TRENDING] = new Feed(new File(context.getFilesDir(), "trending-cache.json"));
@@ -109,6 +134,7 @@ final class RecommendationRepository {
         positives = profile != null && profile.optInt("schema") == 1 ? profile.optJSONArray("positives") : null;
         JSONObject tuning = options.optJSONObject("recommendation_options");
         enhanced = tuning != null && tuning.optBoolean("enhanced", false);
+        recentOnlyDefault = true;
         preferences = context.getSharedPreferences("discovery", 0);
         feedback = new RecommendationFeedback(new File(context.getFilesDir(), "recommendation-feedback.json"), fingerprint);
         feedbackSync = new FeedbackSync(context, message -> {
@@ -118,14 +144,42 @@ final class RecommendationRepository {
         loadPublicCaches();
     }
 
+    RecommendationRepository(JSONArray completed, JSONArray reviewed, JSONArray positives,
+                             Set<String> watchedMovies, boolean enhanced, boolean recentOnlyDefault,
+                             RecommendationFeedback feedback) {
+        this.resolver = null;
+        this.posterCache = null;
+        this.main = null;
+        this.worker = null;
+        this.publicWorker = null;
+        this.images = null;
+        this.downloads = null;
+        this.bitmaps = null;
+        this.preferences = null;
+        this.tmdb = null;
+        this.feedbackSync = null;
+        this.completed = completed != null ? completed : new JSONArray();
+        this.reviewed = reviewed;
+        this.positives = positives;
+        if (watchedMovies != null) this.watchedMovies.addAll(watchedMovies);
+        this.enhanced = enhanced;
+        this.recentOnlyDefault = recentOnlyDefault;
+        this.feedback = feedback != null ? feedback : new RecommendationFeedback(new JSONArray());
+        feeds[NUVIO_CATALOGS] = new Feed(null);
+        feeds[LIBRARY] = new Feed(null);
+        feeds[TRENDING] = new Feed(null);
+        feeds[RECENT] = new Feed(null);
+    }
+
     private void loadPublicCaches() {
         for (int source : new int[]{TRENDING, RECENT}) {
             Feed feed = feeds[source];
             try {
                 JSONObject cache = readJson(feed.cache);
                 if (!CatalogItem.cacheMatches(cache, account(source), source)) continue;
-                feed.movies = CatalogItem.parse(cache.getJSONArray("movies"), "movie", false, watchedMovies);
-                feed.shows = CatalogItem.parse(cache.getJSONArray("shows"), "series", false, watchedShows);
+                feed.setItems(
+                        CatalogItem.parse(cache.getJSONArray("movies"), "movie", false, watchedMovies),
+                        CatalogItem.parse(cache.getJSONArray("shows"), "series", false, watchedShows));
                 feed.syncedAt = cache.optLong("synced_at");
             } catch (Exception ignored) { }
         }
@@ -140,8 +194,7 @@ final class RecommendationRepository {
         nuvioAddonBases = next;
         Feed feed = feeds[NUVIO_CATALOGS];
         if (accountChanged) {
-            feed.movies = new ArrayList<>();
-            feed.shows = new ArrayList<>();
+            feed.setItems(new ArrayList<>(), new ArrayList<>(), false);
             feed.syncedAt = 0;
             feed.error = 0;
             feed.refresh.reset();
@@ -149,8 +202,9 @@ final class RecommendationRepository {
                 try {
                     JSONObject cache = readJson(feed.cache);
                     if (CatalogItem.cacheMatches(cache, account(NUVIO_CATALOGS), NUVIO_CATALOGS)) {
-                        feed.movies = CatalogItem.parse(cache.getJSONArray("movies"), "movie", false, Collections.emptySet());
-                        feed.shows = CatalogItem.parse(cache.getJSONArray("shows"), "series", false, Collections.emptySet());
+                        feed.setItems(
+                                CatalogItem.parse(cache.getJSONArray("movies"), "movie", false, Collections.emptySet()),
+                                CatalogItem.parse(cache.getJSONArray("shows"), "series", false, Collections.emptySet()));
                         feed.syncedAt = cache.optLong("synced_at");
                     }
                 } catch (Exception ignored) { }
@@ -166,7 +220,7 @@ final class RecommendationRepository {
     boolean configured() { return !fingerprint.isEmpty() && !nuvioAddonBases.isEmpty(); }
     boolean hasNuvioAddons() { return !nuvioAddonBases.isEmpty(); }
     boolean enhanced() { return enhanced; }
-    boolean recentOnly() { return !enhanced || preferences.getBoolean("recent_only", true); }
+    boolean recentOnly() { return !enhanced || (preferences == null ? recentOnlyDefault : preferences.getBoolean("recent_only", true)); }
     void togglePeriod() { preferences.edit().putBoolean("recent_only", !recentOnly()).apply(); }
 
     void observe(JSONObject values) {
@@ -175,38 +229,36 @@ final class RecommendationRepository {
         observedMovies.clear();
         observedMovies.addAll(NuvioViewing.movieIds(values));
         completedShows = completedShowIds();
+        observationVersion++;
+        cachedViewing = null;
         rankedTaste = null;
         publish(NUVIO_CATALOGS);
         publish(RECENT);
         publish(TRENDING);
     }
 
-    Feed feed(int source) {
+    Feed feed(int source, boolean showSeries) {
         Feed stored = feeds[source];
+        if (stored == null) return new Feed(null);
         Feed feed = new Feed(stored.cache);
-        if (stored == null) return feed;
         RecommendationTaste taste = taste();
         java.time.LocalDate today = java.time.LocalDate.now();
-        List<CatalogItem> rankedMovies = stored.movieRanking.apply(stored.movies, source, today, taste, recentOnly());
-        List<CatalogItem> rankedShows = stored.showRanking.apply(stored.shows, source, today, taste, recentOnly());
-        if (!observedMovies.isEmpty()) {
-            List<CatalogItem> filtered = new ArrayList<>();
-            for (CatalogItem item : rankedMovies) if (!observedMovies.contains(item.id)) filtered.add(item);
-            rankedMovies = filtered;
+        boolean recent = recentOnly();
+        if (showSeries) {
+            feed.shows = stored.showRanking.apply(stored.shows, source, today, taste, recent, completedShows, observationVersion);
+        } else {
+            feed.movies = stored.movieRanking.apply(stored.movies, source, today, taste, recent, observedMovies, observationVersion);
         }
-        if (!completedShows.isEmpty()) {
-            List<CatalogItem> filtered = new ArrayList<>();
-            for (CatalogItem item : rankedShows) if (!completedShows.contains(item.id)) filtered.add(item);
-            rankedShows = filtered;
-        }
-        feed.movies = rankedMovies;
-        feed.shows = rankedShows;
+        feed.hasTmdb = stored.hasTmdb;
         feed.syncedAt = stored.syncedAt;
         feed.lastAttempt = stored.lastAttempt;
         feed.loading = stored.loading;
         feed.error = stored.error;
         return feed;
     }
+
+    Feed storedFeed(int source) { return feeds[source]; }
+    RecommendationTaste cachedTaste() { return rankedTaste; }
 
     private Set<String> completedShowIds() {
         Set<String> done = new HashSet<>();
@@ -218,8 +270,9 @@ final class RecommendationRepository {
         return done;
     }
 
-    private RecommendationTaste taste() {
+    RecommendationTaste taste() {
         if (rankedTaste == null) {
+            tasteRebuildCount++;
             if (!enhanced) {
                 rankedTaste = new RecommendationTaste(completed, feedback.entries());
             } else {
@@ -238,13 +291,17 @@ final class RecommendationRepository {
 
     boolean learned() { return taste().learned(); }
 
-    private java.util.Map<String, JSONObject> currentViewing() {
-        java.util.Map<String, JSONObject> seasons = DiscoveryTaste.records(reviewed);
-        for (java.util.Map.Entry<String, JSONObject> entry : DiscoveryTaste.records(observed).entrySet()) {
-            JSONObject previous = seasons.get(entry.getKey());
-            seasons.put(entry.getKey(), previous == null ? entry.getValue() : SeasonViewing.mergeProgress(previous, entry.getValue()));
+    java.util.Map<String, JSONObject> currentViewing() {
+        if (cachedViewing == null) {
+            viewingMergeCount++;
+            java.util.Map<String, JSONObject> seasons = DiscoveryTaste.records(reviewed);
+            for (java.util.Map.Entry<String, JSONObject> entry : DiscoveryTaste.records(observed).entrySet()) {
+                JSONObject previous = seasons.get(entry.getKey());
+                seasons.put(entry.getKey(), previous == null ? entry.getValue() : SeasonViewing.mergeProgress(previous, entry.getValue()));
+            }
+            cachedViewing = Collections.unmodifiableMap(seasons);
         }
-        return seasons;
+        return cachedViewing;
     }
 
     boolean choose(CatalogItem item, String decision) {
@@ -267,14 +324,16 @@ final class RecommendationRepository {
         boolean saved = feedback.choose(item, decision, seasons);
         if (saved) {
             rankedTaste = null;
-            try {
-                feedbackSync.choice(new JSONObject()
-                        .put("id", item.id)
-                        .put("type", item.type)
-                        .put("name", item.name)
-                        .put("decision", decision)
-                        .put("seasons", seasons));
-            } catch (Exception ignored) { }
+            if (feedbackSync != null) {
+                try {
+                    feedbackSync.choice(new JSONObject()
+                            .put("id", item.id)
+                            .put("type", item.type)
+                            .put("name", item.name)
+                            .put("decision", decision)
+                            .put("seasons", seasons));
+                } catch (Exception ignored) { }
+            }
         }
         return saved;
     }
@@ -290,15 +349,13 @@ final class RecommendationRepository {
         boolean saved = feedback.reset();
         if (saved) {
             rankedTaste = null;
-            feedbackSync.cancelPending();
+            if (feedbackSync != null) feedbackSync.cancelPending();
         }
         return saved;
     }
 
     static boolean hasTmdb(Feed feed) {
-        for (CatalogItem item : feed.movies) if ("TMDb".equals(item.provider)) return true;
-        for (CatalogItem item : feed.shows) if ("TMDb".equals(item.provider)) return true;
-        return false;
+        return feed != null && feed.hasTmdb;
     }
 
     String account(int source) {
@@ -346,16 +403,10 @@ final class RecommendationRepository {
                         .put("movies", CatalogItem.json(movies))
                         .put("shows", CatalogItem.json(shows));
                 writeAtomic(feed.cache, cache.toString().getBytes(StandardCharsets.UTF_8));
+                boolean hasTmdb = Feed.computeHasTmdb(movies, shows);
                 main.post(() -> {
                     if (closed) return;
-                    rankedTaste = null;
-                    feed.movies = movies;
-                    feed.shows = shows;
-                    feed.syncedAt = at;
-                    feed.refresh.succeeded(android.os.SystemClock.elapsedRealtime());
-                    feed.error = 0;
-                    feed.loading = false;
-                    publish(source);
+                    applyRefreshedFeed(source, movies, shows, hasTmdb, at, android.os.SystemClock.elapsedRealtime());
                 });
             } catch (Exception failure) {
                 final int status = failure instanceof StatusException ? ((StatusException) failure).status : -1;
@@ -657,15 +708,25 @@ final class RecommendationRepository {
         return new String(hex);
     }
 
+    void applyRefreshedFeed(int source, List<CatalogItem> movies, List<CatalogItem> shows, boolean hasTmdb, long syncedAt, long elapsedMs) {
+        Feed feed = feeds[source];
+        feed.setItems(movies, shows, hasTmdb);
+        feed.syncedAt = syncedAt;
+        feed.refresh.succeeded(elapsedMs);
+        feed.error = 0;
+        feed.loading = false;
+        publish(source);
+    }
+
     void close() {
         closed = true;
         listener = null;
-        feedbackSync.close();
-        worker.shutdownNow();
-        publicWorker.shutdownNow();
-        images.shutdownNow();
-        downloads.shutdownNow();
-        posterCache.close();
-        bitmaps.evictAll();
+        if (feedbackSync != null) feedbackSync.close();
+        if (worker != null) worker.shutdownNow();
+        if (publicWorker != null) publicWorker.shutdownNow();
+        if (images != null) images.shutdownNow();
+        if (downloads != null) downloads.shutdownNow();
+        if (bitmaps != null) bitmaps.evictAll();
+        if (posterCache != null) posterCache.close();
     }
 }

@@ -148,6 +148,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private Runnable pageFocusRequest;
     private int pageFocusGeneration;
     private boolean pageFocusParked, rootWasFocusable, rootWasTouchFocusable;
+    private View headerShade;
     private View recommendationShade;
     private RecyclerView grid;
     private FrameLayout root;
@@ -419,6 +420,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         // the theme's background, so launch looks the same.
         getWindow().setBackgroundDrawable(null);
         wallpaperPlayer = new WallpaperPlayer(this, root, cfg);
+        if (WallpaperScrim.shouldAttachHeaderShade(wallpaperPlayer.available(), false)) ensureHeaderShade();
         sky = findViewById(R.id.sky);
         sky.setIntensity(cfg.skyIntensity);
         glass = findViewById(R.id.glass);
@@ -2384,11 +2386,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         block.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> alignControls.run());
         buttons.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> alignControls.run());
         // Protect the small header and app labels without darkening the whole wallpaper.
-        View headerShade = new View(this);
-        headerShade.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        headerShade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xAA000000, 0x66000000, 0x00000000}));
-        root.addView(headerShade, 1, new FrameLayout.LayoutParams(-1, Math.round(140 * density), Gravity.TOP));
+        ensureHeaderShade();
         View footerShade = new View(this);
         footerShade.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         footerShade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
@@ -2431,6 +2429,19 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             if (key == KeyEvent.KEYCODE_DPAD_DOWN) { pageButton.performClick(); return true; }
             return key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT;
         });
+    }
+
+    /** Attaches a single shared top gradient scrim behind the header so bright wallpapers stay readable. */
+    private void ensureHeaderShade() {
+        if (headerShade != null) return;
+        headerShade = new View(this);
+        headerShade.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        headerShade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                WallpaperScrim.HEADER_SHADE_COLORS));
+        root.addView(headerShade, 1, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Math.round(WallpaperScrim.HEADER_SHADE_HEIGHT_DP * density),
+                Gravity.TOP));
     }
 
     private void showNextHomePage() {

@@ -1253,7 +1253,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 int returnSlot = lastFocused;
 
                 // An updated app may bring new artwork; the backdrop is cheap to make again.
-                heroArtCache.clear();
+                // applySnapshot retains art for unchanged package versions.
                 heroArtKey = null;
                 cards = discovered;
                 adapter.applySnapshot(snapshot);

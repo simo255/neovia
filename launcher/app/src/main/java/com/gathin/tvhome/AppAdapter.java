@@ -439,7 +439,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
 
             String componentKey = component.flattenToShortString();
             String cardSig = card == null ? null
-                    : TileCache.cardSignature(card.component.flattenToShortString(), card.label, card.caption, card.accent, updated);
+                    : TileCache.cardSignature(card.component.flattenToShortString(), card.label, card.caption, card.accent);
             TileCache.Stamp stamp = new TileCache.Stamp(
                     updated, appBanners.get(pkg), appLabels.get(pkg), cardSig, uniformTiles);
 

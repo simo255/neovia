@@ -35,7 +35,7 @@ final class SettingRow extends LinearLayout {
         text.addView(label);
         desc = new TextView(context);
         desc.setTextSize(12);
-        desc.setTextColor(0xFF8B949E);
+        desc.setTextColor(0xFFB1BAC4);
         desc.setPadding(0, Math.round(2 * dp), Math.round(16 * dp), 0);
         text.addView(desc);
         setDetail(description);

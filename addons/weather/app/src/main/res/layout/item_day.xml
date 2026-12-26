@@ -14,7 +14,7 @@
         android:fontFamily="sans-serif-medium"
         android:letterSpacing="0.12"
         android:textAllCaps="true"
-        android:textColor="#B3FFFFFF"
+        android:textColor="#E6FFFFFF"
         android:textSize="14sp" />
 
     <TextView

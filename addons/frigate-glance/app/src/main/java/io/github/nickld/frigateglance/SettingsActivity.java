@@ -61,7 +61,7 @@ public class SettingsActivity extends Activity {
         title.setTextColor(0xFFFFFFFF);
         status = new TextView(this);
         status.setTextSize(15);
-        status.setTextColor(0xFF8B949E);
+        status.setTextColor(0xFFB1BAC4);
         status.setPadding(0, 0, 0, px(16));
         page.addView(title);
         page.addView(status);

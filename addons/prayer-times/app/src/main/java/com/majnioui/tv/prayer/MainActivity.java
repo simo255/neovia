@@ -11,6 +11,7 @@ import android.content.res.ColorStateList;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -207,6 +208,7 @@ public class MainActivity extends Activity {
             int dim = i == 1 ? 0x80FFFFFF : 0xFFFFFFFF;
             int fg = hl ? 0xFFFFFFFF : dim;
             ImageView icon = new ImageView(this);
+            icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             icon.setImageResource(ICONS[i]);
             icon.setImageTintList(ColorStateList.valueOf(hl ? 0xFFFFFFFF : (i == 1 ? 0x80FFFFFF : accent)));
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(44), dp(44));
@@ -215,7 +217,7 @@ public class MainActivity extends Activity {
             TextView ar = centered(text(26, 400, fg));
             ar.setText(ARABIC[i]);
             card.addView(ar);
-            TextView name = centered(text(20, 500, hl ? 0xE6FFFFFF : (i == 1 ? 0x80FFFFFF : 0xB3FFFFFF)));
+            TextView name = centered(text(20, 500, hl ? 0xF2FFFFFF : (i == 1 ? 0x80FFFFFF : 0xB3FFFFFF)));
             name.setText(NAMES[i]);
             name.setPadding(0, dp(8), 0, dp(20));
             card.addView(name);

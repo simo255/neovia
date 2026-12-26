@@ -103,9 +103,32 @@ sdk.dir=C:/Users/<user name>/AppData/Local/Android/Sdk
   breaks on current Android TV versions, or goes unmaintained, may be removed. Its history stays in
   git, and you can keep it going in a fork listed in [`SHOWCASE.md`](../SHOWCASE.md).
 
+## Accessibility tokens and TalkBack rules
+
+Every companion add-on targets WCAG 2.2 Level A and AA conformance on Android TV without adding third-party AndroidX dependencies:
+
+| Token | Value | Minimum contrast / usage |
+|---|---|---|
+| Dark-glass canvas | `#0D1117` / `#0B0D12` | Base screen background for settings and pill dialogs |
+| Focused row / pill fill | `#1E2633` | Dark focused surface so secondary text stays >= 7.7:1 on focus |
+| Focused border stroke | `#F8FAFC` (`2dp`) | >= 3:1 non-text contrast (>= 14:1 on `#1E2633` and `#0D1117`/`#0B0D12`) |
+| Primary text | `#FFFFFFFF` | >= 4.5:1 normal text, >= 3:1 large text |
+| Secondary / description text (dark glass) | `#B1BAC4` | Replaces `#8B949E`; >= 7.75:1 on focused `#1E2633`, >= 9.63:1 on `#0D1117` |
+| Secondary text (colored / gradient backdrops) | `#E6FFFFFF` | Paired with darkened top stops (e.g. `#1E5080`, `#3D434A`, `#415466`) for >= 4.5:1 |
+| Status / highlight fills | e.g. `#157347` (Prayer Times), `#2E7D32`/`#FBC02D`/`#BF4900`/`#C62828` (Weather AQI) | >= 4.5:1 text-to-pill contrast |
+
+**TalkBack checklist:**
+
+- **Images (`WCAG 1.1.1`)**: Meaningful `ImageView` elements must set `contentDescription`; purely decorative icons must set `android:importantForAccessibility="no"` (or `View.IMPORTANT_FOR_ACCESSIBILITY_NO`).
+- **Custom sliders (`WCAG 4.1.2`)**: D-pad slider rows must attach a `View.AccessibilityDelegate` exposing `SeekBar` class name, `RangeInfo`, `ACTION_SCROLL_FORWARD` / `ACTION_SCROLL_BACKWARD`, and announce updated values via `announceForAccessibility`.
+- **Status alerts & validation errors (`WCAG 4.1.3`)**: Non-focusable overlays and inline error messages must use `setAccessibilityLiveRegion` / `announceForAccessibility` without stealing D-pad focus.
+- **Countdowns**: Throttle spoken updates to key milestones (60, 30, 15, 10, and final 5 seconds) so TalkBack users can navigate action buttons uninterrupted.
+- **Inactive rows**: Never apply `setAlpha(0.5f)` to focusable rows; differentiate inactive rows using approved text tokens (`#B1BAC4`) at full opacity.
+
 ## Adding one
 
 Open a pull request that adds `addons/<name>/` and one row to the table above. The core CI is not
 blocked by add-ons: a separate workflow builds whatever changed under `addons/`, and
 `tests/test_addons.py` checks the folder rules (own Gradle project, a README with a Permissions
-section, a screenshot, no APKs, a row in this table showing the screenshot) and that the launcher never includes or references this folder.
+section, a screenshot, no APKs, a row in this table showing the screenshot), static accessibility
+token/contrast and `ImageView` rules, and that the launcher never includes or references this folder.

@@ -14,6 +14,7 @@ import android.widget.TextView;
 public class WarningActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView seconds;
+    private long lastAnnounced = -1;
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -29,10 +30,23 @@ public class WarningActivity extends Activity {
                 finish();
                 return;
             }
-            seconds.setText(getString(R.string.warning_seconds, left));
+            String text = getString(R.string.warning_seconds, left);
+            seconds.setText(text);
+            if (left != lastAnnounced && (lastAnnounced == -1 || shouldAnnounce(left))) {
+                String announcement = lastAnnounced == -1
+                        ? getString(R.string.warning_title) + ", " + text
+                        : text;
+                seconds.announceForAccessibility(announcement);
+                lastAnnounced = left;
+            }
             handler.postDelayed(this, 1000);
         }
     };
+
+    static boolean shouldAnnounce(long secondsLeft) {
+        return secondsLeft == 60 || secondsLeft == 30 || secondsLeft == 15
+                || secondsLeft == 10 || (secondsLeft <= 5 && secondsLeft >= 1);
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {

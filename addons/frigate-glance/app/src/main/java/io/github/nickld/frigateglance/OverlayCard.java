@@ -119,6 +119,8 @@ final class OverlayCard implements CardView {
                 slideIn();
                 showingListener.onShowing(true);
             }
+            String announcement = m.title + (m.detail.isEmpty() ? "" : ", " + m.detail);
+            root.announceForAccessibility(announcement);
         });
         loadSnapshot(m.reviewId, m.camera);
         main.post(() -> startPicture(m.reviewId, m.camera));
@@ -242,6 +244,7 @@ final class OverlayCard implements CardView {
 
         // Camera and what was seen above the picture, the two buttons in a small line under it.
         info = text(13, 0xFFC9D1D9, Typeface.DEFAULT);
+        info.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(-1, -2);
         ip.bottomMargin = px(5);
         root.addView(info, ip);
@@ -251,6 +254,7 @@ final class OverlayCard implements CardView {
         picture.setClipToOutline(true);
         image = new ImageView(context);
         image.setScaleType(ImageView.ScaleType.FIT_XY);
+        image.setContentDescription("Camera snapshot");
         video = new TextureView(context);
         video.setAlpha(0f);
         boxes = new BoxView(context);
@@ -288,6 +292,7 @@ final class OverlayCard implements CardView {
         t.setSpan(new ForegroundColorSpan(0xFFFFFFFF), 0, t.length(), 0);
         if (!m.detail.isEmpty()) t.append("  ").append(m.detail);
         info.setText(t);
+        image.setContentDescription(m.title + (m.detail.isEmpty() ? "" : ", " + m.detail) + " camera snapshot");
         java.util.Map<Integer, String> parts = CardText.parts(config.dismissKey, config.snoozeKey, config.snoozeMinutes,
                 config.fullscreen ? config.fullscreenKey : null);
         String text = String.join(" · ", parts.values());
@@ -297,8 +302,8 @@ final class OverlayCard implements CardView {
             actionLabels.clear();
             int padH = px(5), padV = px(2);
             for (java.util.Map.Entry<Integer, String> e : parts.entrySet()) {
-                if (footer.getChildCount() > 0) footer.addView(text(10, 0xFF8B949E, Typeface.DEFAULT));
-                TextView label = text(10, 0xFF8B949E, Typeface.DEFAULT);
+                if (footer.getChildCount() > 0) footer.addView(text(10, 0xFFB1BAC4, Typeface.DEFAULT));
+                TextView label = text(10, 0xFFB1BAC4, Typeface.DEFAULT);
                 label.setText(e.getValue());
                 label.setPadding(padH, padV, padH, padV);
                 footer.addView(label);

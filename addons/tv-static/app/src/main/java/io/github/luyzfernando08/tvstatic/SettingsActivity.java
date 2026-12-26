@@ -93,7 +93,7 @@ public class SettingsActivity extends Activity {
         row.setFocusable(true);
         row.setClickable(true);
         StateListDrawable bg = new StateListDrawable();
-        bg.addState(new int[]{android.R.attr.state_focused}, pill(0x40FFFFFF));
+        bg.addState(new int[]{android.R.attr.state_focused}, pill(0xFF1E2633, 0xFFF8FAFC, 2));
         bg.addState(new int[]{}, pill(0x14FFFFFF));
         row.setBackground(bg);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(560), LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -103,8 +103,13 @@ public class SettingsActivity extends Activity {
     }
 
     private GradientDrawable pill(int color) {
+        return pill(color, 0, 0);
+    }
+
+    private GradientDrawable pill(int color, int strokeColor, int strokeDp) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(color);
+        if (strokeDp > 0) d.setStroke(dp(strokeDp), strokeColor);
         d.setCornerRadius(dp(28));
         return d;
     }

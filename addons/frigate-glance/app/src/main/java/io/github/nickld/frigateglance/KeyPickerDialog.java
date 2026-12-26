@@ -5,6 +5,7 @@ import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.view.KeyEvent;
+import android.view.View;
 import android.view.Window;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -34,13 +35,14 @@ final class KeyPickerDialog extends Dialog {
         title.setTextColor(0xFFFFFFFF);
         message = new TextView(context);
         message.setTextSize(15);
-        message.setTextColor(0xFF8B949E);
+        message.setTextColor(0xFFB1BAC4);
         message.setPadding(0, Math.round(10 * dp), 0, Math.round(10 * dp));
         message.setText("It only acts while a camera card is on screen. OK, Back and Home can't be used.");
+        message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE);
         TextView hint = new TextView(context);
         hint.setText("Back closes this without a change.");
         hint.setTextSize(13);
-        hint.setTextColor(0xFF8B949E);
+        hint.setTextColor(0xFFB1BAC4);
         box.addView(title);
         box.addView(message);
         box.addView(hint);
@@ -59,6 +61,7 @@ final class KeyPickerDialog extends Dialog {
             if (problem != null) {
                 message.setText(problem);
                 message.setTextColor(0xFFFF7B72);
+                message.announceForAccessibility(problem);
                 return true;
             }
             onPicked.accept(name);

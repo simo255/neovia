@@ -238,7 +238,7 @@ final class Forecast {
     private static final int[] AQI_MAX = {50, 100, 150, 200, 300, Integer.MAX_VALUE};
     private static final int[] AQI_LABEL = {R.string.aqi_good, R.string.aqi_moderate, R.string.aqi_sensitive,
             R.string.aqi_unhealthy, R.string.aqi_very_unhealthy, R.string.aqi_hazardous};
-    private static final int[] AQI_COLOUR = {0xE643A047, 0xE6FBC02D, 0xE6FB8C00, 0xE6E53935, 0xE68E24AA, 0xE67E0023};
+    private static final int[] AQI_COLOUR = {0xFF2E7D32, 0xFFFBC02D, 0xFFBF4900, 0xFFC62828, 0xFF8E24AA, 0xFF7E0023};
 
     static int aqiBand(int aqi) {
         int band = 0;
@@ -263,11 +263,11 @@ final class Forecast {
     static Drawable backdrop(int code, boolean day) {
         int[] colours;
         if (code <= 1) {
-            colours = day ? new int[]{0xFF2A6AA8, 0xFF0A1626} : new int[]{0xFF0D1B3E, 0xFF020308};
+            colours = day ? new int[]{0xFF1E5080, 0xFF0A1626} : new int[]{0xFF0D1B3E, 0xFF020308};
         } else if (code == 45 || code == 48) {
-            colours = new int[]{0xFF5A6068, 0xFF101113};
+            colours = new int[]{0xFF3D434A, 0xFF101113};
         } else if ((code >= 71 && code <= 77) || code == 85 || code == 86) {
-            colours = new int[]{0xFF6F8497, 0xFF101820};
+            colours = new int[]{0xFF415466, 0xFF101820};
         } else if (code >= 95) {
             colours = new int[]{0xFF2D2140, 0xFF07050C};
         } else if (code >= 51) {

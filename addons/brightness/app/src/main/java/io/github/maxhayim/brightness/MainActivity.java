@@ -42,7 +42,7 @@ public class MainActivity extends Activity {
         title.setTextColor(0xFFFFFFFF);
         status = new TextView(this);
         status.setTextSize(15);
-        status.setTextColor(0xFF8B949E);
+        status.setTextColor(0xFFB1BAC4);
         status.setPadding(0, 0, 0, px(16));
         page.addView(title);
         page.addView(status);
@@ -56,7 +56,7 @@ public class MainActivity extends Activity {
         TextView hint = new TextView(this);
         hint.setText("◀ ▶ change    OK switch    Back closes, settings stay");
         hint.setTextSize(13);
-        hint.setTextColor(0xFF8B949E);
+        hint.setTextColor(0xFFB1BAC4);
         hint.setPadding(px(16), px(12), 0, 0);
         page.addView(hint);
         setContentView(page);
@@ -217,34 +217,40 @@ public class MainActivity extends Activity {
         onRow.setValue(s.on ? "On" : "Off");
         brightnessRow.setValue(s.brightness + " %");
         brightnessRow.setBar(fraction(s.brightness));
+        brightnessRow.setRange(Dimming.MIN_BRIGHTNESS, Dimming.MAX_BRIGHTNESS, s.brightness);
         nightRow.setValue(s.night == Dimming.Night.OFF ? "Off" : s.night == Dimming.Night.ON ? "On" : "Scheduled");
         nightRow.setDetail(s.night == Dimming.Night.SCHEDULED
                 ? "Between the times below, every day."
                 : s.night == Dimming.Night.ON ? "Now, until switched off here." : "Day brightness all the time.");
         nightBrightnessRow.setValue(s.nightBrightness + " %");
         nightBrightnessRow.setBar(fraction(s.nightBrightness));
+        nightBrightnessRow.setRange(Dimming.MIN_BRIGHTNESS, Dimming.MAX_BRIGHTNESS, s.nightBrightness);
         warmthRow.setValue(s.warmth + " %");
         warmthRow.setBar(s.warmth / 100f);
+        warmthRow.setRange(0, 100, s.warmth);
         startRow.setValue(Dimming.clock(s.nightStart, h24));
         endRow.setValue(Dimming.clock(s.nightEnd, h24));
         boolean scheduled = s.night == Dimming.Night.SCHEDULED;
-        startRow.setAlpha(scheduled ? 1f : 0.5f);
-        endRow.setAlpha(scheduled ? 1f : 0.5f);
+        startRow.setMuted(!scheduled);
+        endRow.setMuted(!scheduled);
 
         if (tvAvailable && tvRow != null) {
             tvRow.setValue(s.tvPicture ? "On" : "Off");
             tvBacklightRow.setValue(s.tvNight.backlight + " %");
             tvBacklightRow.setBar(s.tvNight.backlight / 100f);
+            tvBacklightRow.setRange(0, 100, s.tvNight.backlight);
             tvContrastRow.setValue(s.tvNight.contrast + " %");
             tvContrastRow.setBar(s.tvNight.contrast / 100f);
+            tvContrastRow.setRange(0, 100, s.tvNight.contrast);
             tvBrightnessRow.setValue(s.tvNight.brightness + " %");
             tvBrightnessRow.setBar(s.tvNight.brightness / 100f);
+            tvBrightnessRow.setRange(0, 100, s.tvNight.brightness);
             tvDynamicRow.setValue(s.tvNight.dynamicBacklight ? "On" : "Off");
-            float a = s.tvPicture ? 1f : 0.5f;
-            tvBacklightRow.setAlpha(a);
-            tvContrastRow.setAlpha(a);
-            tvBrightnessRow.setAlpha(a);
-            tvDynamicRow.setAlpha(a);
+            boolean muted = !s.tvPicture;
+            tvBacklightRow.setMuted(muted);
+            tvContrastRow.setMuted(muted);
+            tvBrightnessRow.setMuted(muted);
+            tvDynamicRow.setMuted(muted);
         }
 
         Dimming.Level l = Dimming.level(s, minute);

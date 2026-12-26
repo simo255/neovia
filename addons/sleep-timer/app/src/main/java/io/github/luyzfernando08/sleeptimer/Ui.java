@@ -28,7 +28,7 @@ final class Ui {
         row.setFocusable(true);
         row.setClickable(true);
         StateListDrawable bg = new StateListDrawable();
-        bg.addState(new int[]{android.R.attr.state_focused}, pill(ctx, 0x40FFFFFF));
+        bg.addState(new int[]{android.R.attr.state_focused}, pill(ctx, 0xFF1E2633, 0xFFF8FAFC, 2));
         bg.addState(new int[]{}, pill(ctx, 0x14FFFFFF));
         row.setBackground(bg);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(ctx, widthDp),
@@ -39,8 +39,13 @@ final class Ui {
     }
 
     static GradientDrawable pill(Context ctx, int color) {
+        return pill(ctx, color, 0, 0);
+    }
+
+    static GradientDrawable pill(Context ctx, int color, int strokeColor, int strokeDp) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(color);
+        if (strokeDp > 0) d.setStroke(dp(ctx, strokeDp), strokeColor);
         d.setCornerRadius(dp(ctx, 28));
         return d;
     }

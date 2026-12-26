@@ -7,9 +7,16 @@ import static org.junit.Assert.assertTrue;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+
+import javax.net.SocketFactory;
 
 import org.junit.Test;
 
@@ -166,5 +173,51 @@ public class MqttClientTest {
         byte[] broken = {0x30, 0x02, 0x00, 0x09};   // topic length 9 but no topic bytes
         Recorder r = runAgainst(concat(CONNACK_OK, SUBACK, broken), new ByteArrayOutputStream(), "mqtt://broker");
         assertNotNull(r.cause);
+    }
+
+    @Test
+    public void rejectsMaxRemainingLengthPublishWithoutOom() {
+        // 5-byte PUBLISH header with remaining length = 268,435,455 (256 MiB - 1)
+        byte[] oversized = {0x30, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, 0x7F};
+        Recorder r = runAgainst(concat(CONNACK_OK, oversized), new ByteArrayOutputStream(), "mqtt://broker");
+        assertTrue(r.connected);
+        assertTrue("expected IOException, got " + r.cause, r.cause instanceof IOException);
+        assertTrue(r.cause.getMessage(), r.cause.getMessage().contains("too large"));
+    }
+
+    @Test
+    public void rejectsPacketJustOverMaxLimit() {
+        byte[] overLimit = concat(new byte[] {0x30}, MqttClient.remainingLength(MqttClient.MAX_PACKET_BYTES + 1));
+        Recorder r = runAgainst(concat(CONNACK_OK, SUBACK, overLimit), new ByteArrayOutputStream(), "mqtt://broker");
+        assertTrue("expected IOException, got " + r.cause, r.cause instanceof IOException);
+        assertTrue(r.cause.getMessage(), r.cause.getMessage().contains("too large"));
+    }
+
+    @Test
+    public void runDisconnectsCleanlyOnOversizedPublishOverSocket() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread broker = new Thread(() -> {
+                try (Socket s = server.accept()) {
+                    s.getInputStream().read(new byte[256]);
+                    OutputStream out = s.getOutputStream();
+                    out.write(CONNACK_OK);
+                    out.write(new byte[] {0x30, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, 0x7F});
+                    out.flush();
+                } catch (IOException ignored) {
+                    // client closed after rejecting oversized header
+                }
+            }, "test-mqtt-broker");
+            broker.setDaemon(true);
+            broker.start();
+
+            Recorder r = new Recorder();
+            MqttClient client = new MqttClient("mqtt://127.0.0.1:" + server.getLocalPort(), "test", TOPICS, r, () -> 0L);
+            client.run(SocketFactory.getDefault());
+            broker.join(2000);
+
+            assertTrue(r.connected);
+            assertTrue("expected IOException, got " + r.cause, r.cause instanceof IOException);
+            assertTrue(r.cause.getMessage(), r.cause.getMessage().contains("too large"));
+        }
     }
 }

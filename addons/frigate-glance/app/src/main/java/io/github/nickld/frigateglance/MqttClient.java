@@ -32,6 +32,7 @@ public final class MqttClient {
 
     static final int KEEPALIVE_S = 60;
     static final int PING_EVERY_MS = 30_000;
+    static final int MAX_PACKET_BYTES = 1024 * 1024;
     private static final int CONNECT_TIMEOUT_MS = 10_000;
     private static final String[] REFUSALS = {
         "", "unacceptable protocol version", "identifier rejected", "server unavailable",
@@ -163,6 +164,9 @@ public final class MqttClient {
             if (shift > 21) throw new IOException("bad remaining length");
             b = in.readUnsignedByte();
             length |= (b & 0x7F) << shift;
+            if (length < 0 || length > MAX_PACKET_BYTES) {
+                throw new IOException("MQTT packet too large: " + length + " bytes (limit " + MAX_PACKET_BYTES + ")");
+            }
             if ((b & 0x80) == 0) break;
         }
         return new int[] {first, length};

@@ -426,7 +426,7 @@ final class RecommendationsShelf {
         if (source == CatalogSource.CONTINUE) { renderNuvioContinue(); return; }
         if (source == CatalogSource.LIBRARY) { renderNuvioLibrary(); return; }
         if (source == TV) { renderTv(); return; }
-        RecommendationRepository.Feed feed = repository.feed(source);
+        RecommendationRepository.Feed feed = repository.feed(source, showSeries);
         movies = feed.movies;
         shows = feed.shows;
         String provider = activity.getString(source == CatalogSource.RECENT

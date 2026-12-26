@@ -26,8 +26,18 @@ final class RecommendationFeedback {
             if (this.account.equals(stored.optString("account")) && stored.getJSONArray("entries").length() <= 300) entries = stored.getJSONArray("entries");
         } catch (Exception ignored) { }
     }
+    RecommendationFeedback(JSONArray initial) {
+        file = null; account = "test";
+        if (initial != null) {
+            JSONArray copy = new JSONArray();
+            for (int i = 0; i < Math.min(300, initial.length()); i++) copy.put(initial.opt(i));
+            entries = copy;
+        }
+    }
     synchronized JSONArray entries() {
-        try { return new JSONArray(entries.toString()); } catch (Exception ignored) { return new JSONArray(); }
+        JSONArray copy = new JSONArray();
+        for (int i = 0; i < entries.length(); i++) copy.put(entries.opt(i));
+        return copy;
     }
     synchronized boolean choose(CatalogItem item, String decision) {
         return choose(item, decision, null);
@@ -53,6 +63,7 @@ final class RecommendationFeedback {
     }
     synchronized boolean reset() { return save(new JSONArray()); }
     private boolean save(JSONArray next) {
+        if (file == null) { entries = next; return true; }
         FileOutputStream out = null;
         try {
             byte[] data = new JSONObject().put("account", account).put("entries", next).toString().getBytes(StandardCharsets.UTF_8);

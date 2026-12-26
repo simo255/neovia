@@ -74,17 +74,28 @@ final class SeasonViewing {
                 && (state.isEmpty() || state.equals("watched") || state.equals("unwatched") || state.equals("unfinished"));
     }
 
+    private static JSONObject copyFields(JSONObject source, String skipKey) throws org.json.JSONException {
+        JSONObject copy = new JSONObject();
+        java.util.Iterator<String> keys = source.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            if (key.equals(skipKey)) continue;
+            copy.put(key, source.get(key));
+        }
+        return copy;
+    }
+
     /** Refresh counts, retaining explicit user season decisions from the reviewed baseline. */
     static JSONObject merge(JSONObject reviewed, JSONObject live) {
         try {
-            JSONObject merged = new JSONObject(reviewed.toString());
+            JSONObject merged = copyFields(reviewed, "seasons");
             TreeMap<Integer, JSONObject> seasons = new TreeMap<>();
             for (JSONObject record : new JSONObject[]{reviewed, live}) {
                 JSONArray values = record.optJSONArray("seasons");
                 if (values == null) continue;
                 for (int i = 0; i < Math.min(100, values.length()); i++) {
                     JSONObject next = values.optJSONObject(i); if (!valid(next)) continue;
-                    next = new JSONObject(next.toString());
+                    next = copyFields(next, null);
                     JSONObject previous = seasons.get(next.optInt("season"));
                     if (previous != null && !previous.optString("status").isEmpty()) next.put("status", previous.optString("status"));
                     seasons.put(next.optInt("season"), next);

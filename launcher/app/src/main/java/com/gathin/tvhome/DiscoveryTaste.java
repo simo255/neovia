@@ -26,10 +26,11 @@ final class DiscoveryTaste {
         for (JSONObject item : records(finished).values()) {
             if (item.optBoolean("completed")) { signals.putIfAbsent(key(item), item); excluded.add(key(item)); }
         }
-        for (JSONObject item : records(choices).values())
+        Map<String, JSONObject> choiceRecords = records(choices);
+        for (JSONObject item : choiceRecords.values())
             if (RecommendationTaste.completion(item.optString("decision"))) signals.putIfAbsent(key(item), item);
         for (String id : movies) excluded.add("movie:" + id);
-        for (JSONObject choice : records(choices).values()) {
+        for (JSONObject choice : choiceRecords.values()) {
             JSONObject current = reviewed.get(key(choice));
             if (current != null && RecommendationTaste.completion(choice.optString("decision")) && choice.optJSONArray("seasons") != null) {
                 JSONObject merged = SeasonViewing.merge(choice, current);
@@ -47,7 +48,7 @@ final class DiscoveryTaste {
             if (state.complete) excluded.add(key(item)); else excluded.remove(key(item));
         }
         Set<String> stronger = new HashSet<>();
-        for (JSONObject item : records(choices).values()) {
+        for (JSONObject item : choiceRecords.values()) {
             String decision = item.optString("decision"), key = key(item);
             // Series completion follows current seasons, including for an explicitly liked series.
             if (RecommendationTaste.HIDE.equals(decision) || RecommendationTaste.SEEN.equals(decision)
@@ -63,10 +64,11 @@ final class DiscoveryTaste {
             Map<String, Double> profile = profiles.computeIfAbsent(item.type, unused -> new HashMap<>());
             double weight = stronger.contains(key(record)) ? 2 : 1;
             // Count unique usable positives, with less confidence when metadata is sparse.
-            double coverage = (genres(item).isEmpty() ? 0 : .5)
+            List<String> itemGenres = genres(item);
+            double coverage = (itemGenres.isEmpty() ? 0 : .5)
                     + (item.cast.isEmpty() ? 0 : .25) + (item.directors.isEmpty() ? 0 : .25);
             evidence.merge(item.type, coverage * weight, Double::sum);
-            learn(profile, genres(item), "g:", weight);
+            learn(profile, itemGenres, "g:", weight);
             learn(profile, item.cast, "a:", weight * .6);
             learn(profile, item.directors, "d:", weight * .8);
         }
@@ -90,14 +92,46 @@ final class DiscoveryTaste {
         }
         return false;
     }
+    private static List<String> rawGenres(JSONObject json) {
+        JSONArray tags = json.optJSONArray("genres");
+        if (tags != null) return CatalogItem.strings(tags, 12);
+        String genre = json.optString("genre", "").trim();
+        return genre.equalsIgnoreCase("null") ? java.util.Collections.emptyList() : RecommendationTaste.tags(genre);
+    }
+    private static List<String> rawCast(JSONObject json) {
+        return CatalogItem.strings(json.optJSONArray("cast"), 8);
+    }
+    private static List<String> rawDirectors(JSONObject json) {
+        JSONArray dirs = json.optJSONArray("directors");
+        if (dirs != null) return CatalogItem.strings(dirs, 4);
+        Object director = json.opt("director");
+        if (director instanceof JSONArray) return CatalogItem.strings((JSONArray) director, 4);
+        if (director instanceof String) return CatalogItem.strings(new JSONArray().put(director), 4);
+        return java.util.Collections.emptyList();
+    }
     private static JSONObject withMetadata(JSONObject item, JSONObject fallback) {
         if (fallback == null) return item;
+        boolean needGenres = rawGenres(item).isEmpty();
+        boolean needCast = rawCast(item).isEmpty();
+        boolean needDirectors = rawDirectors(item).isEmpty();
+        if (!needGenres && !needCast && !needDirectors) return item;
+        List<String> fallbackGenres = needGenres ? rawGenres(fallback) : null;
+        List<String> fallbackCast = needCast ? rawCast(fallback) : null;
+        List<String> fallbackDirectors = needDirectors ? rawDirectors(fallback) : null;
+        boolean fillGenres = needGenres && !fallbackGenres.isEmpty();
+        boolean fillCast = needCast && !fallbackCast.isEmpty();
+        boolean fillDirectors = needDirectors && !fallbackDirectors.isEmpty();
+        if (!fillGenres && !fillCast && !fillDirectors) return item;
         try {
-            JSONObject result = new JSONObject(item.toString());
-            CatalogItem known = new CatalogItem(fallback), current = new CatalogItem(item);
-            if (current.allGenres.isEmpty()) result.put("genres", new JSONArray(known.allGenres));
-            if (current.cast.isEmpty()) result.put("cast", new JSONArray(known.cast));
-            if (current.directors.isEmpty()) result.put("directors", new JSONArray(known.directors));
+            JSONObject result = new JSONObject();
+            java.util.Iterator<String> keys = item.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                result.put(k, item.get(k));
+            }
+            if (fillGenres) result.put("genres", new JSONArray(fallbackGenres));
+            if (fillCast) result.put("cast", new JSONArray(fallbackCast));
+            if (fillDirectors) result.put("directors", new JSONArray(fallbackDirectors));
             return result;
         } catch (Exception ignored) { return item; }
     }

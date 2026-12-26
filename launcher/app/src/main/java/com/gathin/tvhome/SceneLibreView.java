@@ -872,7 +872,7 @@ final class SceneLibreView extends FrameLayout {
         CatalogItem picked = null;
         int pickedSrc = CatalogSource.TRENDING;
         for (int src : new int[]{CatalogSource.NUVIO_CATALOGS, CatalogSource.RECENT, CatalogSource.TRENDING}) {
-            RecommendationRepository.Feed f = repository.feed(src);
+            RecommendationRepository.Feed f = repository.feed(src, showSeries);
             List<CatalogItem> list = showSeries ? f.shows : f.movies;
             if (!list.isEmpty()) { picked = list.get(0); pickedSrc = src; break; }
         }
@@ -978,7 +978,7 @@ final class SceneLibreView extends FrameLayout {
             browseHeading.setText(mode == MODE_CATALOGS ? R.string.cinema_for_you
                     : mode == MODE_DISCOVER ? (repository.enhanced() ? R.string.reco_discover : R.string.reco_recent)
                     : R.string.reco_trending);
-            RecommendationRepository.Feed f = repository.feed(src);
+            RecommendationRepository.Feed f = repository.feed(src, showSeries);
             items.addAll(showSeries ? f.shows : f.movies);
             setListLayout(false, false);
         }

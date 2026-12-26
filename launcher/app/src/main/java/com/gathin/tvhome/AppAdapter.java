@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.Resources;
@@ -33,6 +34,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.RecyclerView;
 
 import java.util.ArrayList;
@@ -42,6 +44,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -234,6 +237,101 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     private final boolean uniformTiles;
     private final boolean largeHomeIcons;
     private final List<Entry> items = new ArrayList<>();
+    /** Optional "Default home" tile resolved off the main thread during package discovery. */
+    private Entry homeSettingsTile;
+    private boolean hasCatalog;
+    /** Monotonic counter incremented on every mutation of {@link #items} to guard background DiffResults. */
+    private int layoutVersion;
+
+    /** Immutable snapshot of main-thread adapter state captured before a background tile load starts. */
+    static final class LoadInputs {
+        final List<Entry> previousItems;
+        final int layoutVersion;
+        final List<String> favourites;
+        final Set<String> userHidden;
+        final Map<String, Integer> savedRanks;
+        final int savedDocked;
+        final boolean reordering;
+
+        LoadInputs(List<Entry> previousItems, int layoutVersion, List<String> favourites,
+                   Set<String> userHidden, Map<String, Integer> savedRanks, int savedDocked, boolean reordering) {
+            this.previousItems = previousItems;
+            this.layoutVersion = layoutVersion;
+            this.favourites = favourites;
+            this.userHidden = userHidden;
+            this.savedRanks = savedRanks;
+            this.savedDocked = savedDocked;
+            this.reordering = reordering;
+        }
+    }
+
+    /** Complete tile catalog, projected list, and DiffUtil result produced on the background loader thread. */
+    static final class Snapshot {
+        final List<Entry> catalog;
+        final Set<String> leanbackPackages;
+        final Entry homeSettingsTile;
+        final List<Entry> items;
+        final int docked;
+        final int emptySlots;
+        final DiffUtil.DiffResult diffResult;
+        final LoadInputs inputs;
+
+        Snapshot(List<Entry> catalog, Set<String> leanbackPackages, Entry homeSettingsTile,
+                 List<Entry> items, int docked, int emptySlots, DiffUtil.DiffResult diffResult, LoadInputs inputs) {
+            this.catalog = catalog;
+            this.leanbackPackages = leanbackPackages;
+            this.homeSettingsTile = homeSettingsTile;
+            this.items = items;
+            this.docked = docked;
+            this.emptySlots = emptySlots;
+            this.diffResult = diffResult;
+            this.inputs = inputs;
+        }
+    }
+
+    private static final class TileDiffCallback extends DiffUtil.Callback {
+        private final List<Entry> oldList;
+        private final List<Entry> newList;
+        private final int dockSize;
+
+        TileDiffCallback(List<Entry> oldList, List<Entry> newList, int dockSize) {
+            this.oldList = oldList;
+            this.newList = newList;
+            this.dockSize = dockSize;
+        }
+
+        @Override
+        public int getOldListSize() {
+            return oldList.size();
+        }
+
+        @Override
+        public int getNewListSize() {
+            return newList.size();
+        }
+
+        @Override
+        public boolean areItemsTheSame(int oldItemPosition, int newItemPosition) {
+            Entry a = oldList.get(oldItemPosition);
+            Entry b = newList.get(newItemPosition);
+            return a.kind == b.kind && a.component.equals(b.component);
+        }
+
+        @Override
+        public boolean areContentsTheSame(int oldItemPosition, int newItemPosition) {
+            // Dock vs. grid position changes label visibility, tile height, and banner ScaleType in onBindViewHolder.
+            if ((oldItemPosition < dockSize) != (newItemPosition < dockSize)) return false;
+            Entry a = oldList.get(oldItemPosition);
+            Entry b = newList.get(newItemPosition);
+            if (a == b) return true;
+            return a.kind == b.kind
+                    && Objects.equals(a.label, b.label)
+                    && Objects.equals(a.name, b.name)
+                    && a.ambient == b.ambient
+                    && a.banner == b.banner
+                    && a.icon == b.icon;
+        }
+    }
 
     AppAdapter(Context ctx, TileListener listener, int dockSize, Config cfg, LauncherPreferences preferences) {
         this.ctx = ctx;
@@ -267,35 +365,51 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         setHasStableIds(true);
     }
 
+    /** Captures a thread-safe snapshot of current adapter state on the main thread before async discovery. */
+    LoadInputs captureLoadInputs() {
+        return new LoadInputs(
+                new ArrayList<>(items),
+                layoutVersion,
+                new ArrayList<>(preferences.dock()),
+                new HashSet<>(preferences.hidden()),
+                new HashMap<>(savedRanks),
+                savedDocked,
+                reordering);
+    }
+
+    boolean hasCatalog() {
+        return hasCatalog;
+    }
+
     /**
-     * Rebuilds the tiles. A shown module card stands in for every tile of its package (same component,
-     * so focus follows it); hidden_apps wins over a card, and a card's package in dock_apps takes that slot.
+     * Builds the tile catalog, decodes only uncached or updated apps, projects the layout, and computes the
+     * {@link DiffUtil.DiffResult}. Runs entirely on the background loader thread without mutating adapter state.
      */
-    void reload(List<Cards.Card> cards, List<ResolveInfo> leanback) {
-        favourites.clear();
-        favourites.addAll(preferences.dock());
+    Snapshot buildSnapshot(List<Cards.Card> cards, List<ResolveInfo> leanback,
+                           LoadInputs inputs, TileCache<Entry> cache, int cacheEpoch) {
         PackageManager pm = ctx.getPackageManager();
         // The LEANBACK query is shared with the module-card check (MainActivity); copy it before adding
         // library apps so the caller's list stays as it was.
         List<ResolveInfo> found = new ArrayList<>(leanback);
         Set<String> tvPackages = new HashSet<>();
         for (ResolveInfo ri : found) if (ri.activityInfo != null) tvPackages.add(ri.activityInfo.packageName);
-        leanbackPackages = tvPackages;
         // Copy before merging: LibraryApps.load() may return an immutable empty set (#419).
         Set<String> added = new HashSet<>(LibraryApps.load(ctx));
         added.addAll(libraryPreload);
         Set<String> removed = LibraryApps.loadRemoved(ctx);
         if (!added.isEmpty()) {
-            Set<String> seen = new HashSet<>(tvPackages);
+            Set<String> seenPkg = new HashSet<>(tvPackages);
             for (ResolveInfo ri : pm.queryIntentActivities(
                     new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)) {
                 if (ri.activityInfo != null && added.contains(ri.activityInfo.packageName)
-                        && seen.add(ri.activityInfo.packageName)) found.add(ri);
+                        && seenPkg.add(ri.activityInfo.packageName)) found.add(ri);
             }
         }
         Map<String, Cards.Card> cardByPkg = new HashMap<>();
         for (Cards.Card c : cards) cardByPkg.put(c.pkg, c);
-        List<Entry> fresh = new ArrayList<>();
+        List<Entry> freshCatalog = new ArrayList<>();
+        Map<String, Long> updateTimes = new HashMap<>();
+        Set<String> activeCacheKeys = new HashSet<>();
         // Some system apps declare two leanback entry points under one name (Sony's Timers & Clock on the
         // BRAVIA VU31), which would show as two identical tiles: keep the first per package and label.
         Set<String> seen = new HashSet<>();
@@ -307,63 +421,151 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
             ComponentName component = new ComponentName(pkg, ri.activityInfo.name);
             Cards.Card card = cardByPkg.get(pkg);
             if (card != null && !card.component.equals(component)) continue;   // the card stands in for this tile
-            // Same cleaner as the card prompt: an app label with a bidi override or line separator must not
-            // redraw the tile name as something else (#117).
-            String label = card != null ? card.label : Cards.cleanLabel(
-                    appLabels.containsKey(pkg) ? appLabels.get(pkg) : String.valueOf(ri.loadLabel(pm)), pkg);
-            if (!seen.add(pkg + '\n' + label)) continue;
-            Drawable banner = null;
-            // uniform_tiles draws the icon, so an app's banner is never loaded. A module card keeps its banner.
-            if (!(uniformTiles && card == null)) {
-                banner = bundledBanner(appBanners.get(pkg));
-                if (banner == null) banner = loadBanner(pm, ri);
+
+            Long updated = updateTimes.get(pkg);
+            if (updated == null) {
+                long ts = 0L;
+                try {
+                    PackageInfo info = pm.getPackageInfo(pkg, 0);
+                    ts = info.lastUpdateTime;
+                } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {
+                }
+                updated = ts;
+                updateTimes.put(pkg, updated);
             }
-            // The icon is only drawn (and sampled for the glow) when there is no banner, so a tile with a
-            // banner skips loading and decoding it.
-            Drawable icon = banner == null ? ri.loadIcon(pm) : null;
-            if (card != null) {
-                fresh.add(new Entry(Entry.CARD, label, component, banner, icon, card.caption, card.accent));
+
+            String componentKey = component.flattenToShortString();
+            String cardSig = card == null ? null
+                    : TileCache.cardSignature(card.component.flattenToShortString(), card.label, card.caption, card.accent);
+            TileCache.Stamp stamp = new TileCache.Stamp(
+                    updated, appBanners.get(pkg), appLabels.get(pkg), cardSig, uniformTiles);
+
+            Entry entry = cache.get(componentKey, stamp);
+            if (entry != null) {
+                if (!seen.add(pkg + '\n' + entry.label)) continue;
             } else {
-                fresh.add(new Entry(label, component, banner, icon));
+                // Same cleaner as the card prompt: an app label with a bidi override or line separator must not
+                // redraw the tile name as something else (#117).
+                String label = card != null ? card.label : Cards.cleanLabel(
+                        appLabels.containsKey(pkg) ? appLabels.get(pkg) : String.valueOf(ri.loadLabel(pm)), pkg);
+                if (!seen.add(pkg + '\n' + label)) continue;
+                Drawable banner = null;
+                // uniform_tiles draws the icon, so an app's banner is never loaded. A module card keeps its banner.
+                if (!(uniformTiles && card == null)) {
+                    banner = bundledBanner(appBanners.get(pkg));
+                    if (banner == null) banner = loadBanner(pm, ri);
+                }
+                // The icon is only drawn (and sampled for the glow) when there is no banner, so a tile with a
+                // banner skips loading and decoding it.
+                Drawable icon = banner == null ? ri.loadIcon(pm) : null;
+                entry = card != null
+                        ? new Entry(Entry.CARD, label, component, banner, icon, card.caption, card.accent)
+                        : new Entry(label, component, banner, icon);
+                cache.put(componentKey, stamp, entry, cacheEpoch);
             }
+            activeCacheKeys.add(componentKey);
+            freshCatalog.add(entry);
         }
-        catalog.clear();
-        catalog.addAll(fresh);
-        Collections.sort(catalog, (a, b) -> a.label.compareToIgnoreCase(b.label));
-        Set<String> userHidden = preferences.hidden();
-        fresh.removeIf(entry -> userHidden.contains(entry.pkg));
-        Collections.sort(fresh, (a, b) -> {
-            // The owner's own order first; tiles it does not know (new installs) follow by the rule below.
-            int saved = Order.compare(savedRanks, a.component.flattenToShortString(), b.component.flattenToShortString());
-            if (saved != 0) return saved;
-            int fa = favourites.indexOf(a.pkg), fb = favourites.indexOf(b.pkg);
-            if (fa >= 0 || fb >= 0) {
-                if (fa < 0) return 1;
-                if (fb < 0) return -1;
-                return Integer.compare(fa, fb);
-            }
-            // Cards come right after the configured dock apps, before the alphabetical grid.
-            boolean ca = a.kind == Entry.CARD, cb = b.kind == Entry.CARD;
-            if (ca != cb) return ca ? -1 : 1;
-            return a.label.compareToIgnoreCase(b.label);
-        });
+        cache.retainAll(activeCacheKeys, cacheEpoch);
+        freshCatalog.sort((a, b) -> a.label.compareToIgnoreCase(b.label));
+
         // Retain the optional Default-home tile until dependent tile-ordering work is merged.
+        Entry homeSettings = null;
         if (showHomeSettings
                 && pm.resolveActivity(new Intent(Settings.ACTION_HOME_SETTINGS), 0) != null) {
-            fresh.add(new Entry(Entry.HOME_SETTINGS, ctx.getString(R.string.home_settings),
+            homeSettings = new Entry(Entry.HOME_SETTINGS, ctx.getString(R.string.home_settings),
                     new ComponentName(ctx, HomeSettingsActivity.class), null,
-                    ctx.getDrawable(R.drawable.ic_home_settings), null, 0));
+                    ctx.getDrawable(R.drawable.ic_home_settings), null, 0);
         }
-        docked = 0;
-        while (docked < fresh.size() && isDocked(fresh.get(docked))) docked++;
-        emptySlots = dockRow && !reordering ? DockSlots.empty(docked, dockSize, fresh.size(), fillDock) : 0;
-        for (int i = 0; i < emptySlots; i++) {
-            fresh.add(docked + i, new Entry(Entry.EMPTY, "", new ComponentName(ctx, "empty-dock-slot-" + i),
-                    null, null, null, 0));
+
+        TileProjection.Result<Entry> projected = projectCatalog(
+                freshCatalog, inputs.userHidden, inputs.favourites, inputs.savedRanks,
+                inputs.savedDocked, inputs.reordering, homeSettings);
+        DiffUtil.DiffResult diff = DiffUtil.calculateDiff(
+                new TileDiffCallback(inputs.previousItems, projected.items, dockSize), true);
+        return new Snapshot(freshCatalog, tvPackages, homeSettings,
+                projected.items, projected.docked, projected.emptySlots, diff, inputs);
+    }
+
+    /**
+     * Publishes a background {@link Snapshot} on the main thread via {@link DiffUtil.DiffResult}.
+     * Falls back to synchronous in-memory projection if local layout state changed while the load ran.
+     */
+    void applySnapshot(Snapshot snapshot) {
+        catalog.clear();
+        catalog.addAll(snapshot.catalog);
+        leanbackPackages = snapshot.leanbackPackages;
+        homeSettingsTile = snapshot.homeSettingsTile;
+        hasCatalog = true;
+
+        List<String> currentFavourites = preferences.dock();
+        Set<String> currentHidden = preferences.hidden();
+        LoadInputs in = snapshot.inputs;
+        boolean matchesSnapshot = layoutVersion == in.layoutVersion
+                && reordering == in.reordering
+                && savedDocked == in.savedDocked
+                && savedRanks.equals(in.savedRanks)
+                && currentFavourites.equals(in.favourites)
+                && currentHidden.equals(in.userHidden);
+        if (!matchesSnapshot) {
+            projectNow();
+            return;
         }
+        favourites.clear();
+        favourites.addAll(currentFavourites);
+        docked = snapshot.docked;
+        emptySlots = snapshot.emptySlots;
         items.clear();
-        items.addAll(fresh);
-        notifyDataSetChanged();
+        items.addAll(snapshot.items);
+        layoutVersion++;
+        snapshot.diffResult.dispatchUpdatesTo(this);
+    }
+
+    /**
+     * Re-projects the cached in-memory catalog synchronously on the main thread (no PackageManager IPC
+     * or drawable decodes) so reorder transitions, dock edits, and hide toggles apply immediately.
+     */
+    void projectNow() {
+        List<String> currentFavourites = preferences.dock();
+        Set<String> currentHidden = preferences.hidden();
+        favourites.clear();
+        favourites.addAll(currentFavourites);
+        TileProjection.Result<Entry> projected = projectCatalog(
+                catalog, currentHidden, favourites, savedRanks, savedDocked, reordering, homeSettingsTile);
+        DiffUtil.DiffResult diff = DiffUtil.calculateDiff(
+                new TileDiffCallback(items, projected.items, dockSize), true);
+        docked = projected.docked;
+        emptySlots = projected.emptySlots;
+        items.clear();
+        items.addAll(projected.items);
+        layoutVersion++;
+        diff.dispatchUpdatesTo(this);
+    }
+
+    private TileProjection.Result<Entry> projectCatalog(List<Entry> sourceCatalog,
+                                                        Set<String> userHidden,
+                                                        List<String> favs,
+                                                        Map<String, Integer> ranks,
+                                                        int savedDockCount,
+                                                        boolean isReordering,
+                                                        Entry homeSettings) {
+        return TileProjection.project(
+                sourceCatalog,
+                userHidden,
+                favs,
+                ranks,
+                savedDockCount,
+                dockRow,
+                isReordering,
+                dockSize,
+                fillDock,
+                homeSettings,
+                e -> e.component.flattenToShortString(),
+                e -> e.pkg,
+                e -> e.kind == Entry.CARD,
+                e -> e.label,
+                i -> new Entry(Entry.EMPTY, "", new ComponentName(ctx, "empty-dock-slot-" + i),
+                        null, null, null, 0));
     }
 
     int getDockCount() { return dockRow ? Math.min(dockSize, docked) : 0; }
@@ -412,6 +614,13 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     /** Lets go of every tile and its artwork (Home is in the background and memory is short). */
     void clear() {
         items.clear();
+        catalog.clear();
+        leanbackPackages = new HashSet<>();
+        homeSettingsTile = null;
+        hasCatalog = false;
+        docked = 0;
+        emptySlots = 0;
+        layoutVersion++;
         notifyDataSetChanged();
     }
 
@@ -617,23 +826,13 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         return isLibraryAt(position) ? Long.MIN_VALUE : items.get(position).component.flattenToShortString().hashCode();
     }
 
-    /** Uses this saved order and dock size from the next reload() (Order.ranks, Order.docked). */
+    /** Uses this saved order and dock size from the next projection (Order.ranks, Order.docked). */
     void setSavedOrder(Map<String, Integer> ranks, int docked) {
         savedRanks = ranks;
         savedDocked = docked;
     }
 
-    /**
-     * A tile in the dock: one of the first savedDocked tiles of the saved order when one was recorded, so an app
-     * the owner moved into the dock stays there (#499); else a dock_apps entry.
-     */
-    private boolean isDocked(Entry e) {
-        if (savedDocked < 0) return favourites.contains(e.pkg);
-        Integer rank = savedRanks.get(e.component.flattenToShortString());
-        return rank != null && rank < savedDocked;
-    }
-
-    /** Reorder mode on or off; takes effect at the next reload() (empty dock slots are left out while on). */
+    /** Reorder mode on or off; takes effect at the next projection (empty dock slots are left out while on). */
     void setReordering(boolean on) {
         reordering = on;
     }
@@ -662,6 +861,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     void move(int from, int to) {
         if (from == to || from < 0 || to < 0 || from >= movableCount() || to >= movableCount()) return;
         items.add(to, items.remove(from));
+        layoutVersion++;
         notifyItemMoved(from, to);
         // The dock row hides names by position: rebind the tiles whose side of the dock edge changed.
         if (from < dockSize || to < dockSize) {
